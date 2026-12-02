@@ -4,11 +4,12 @@
 # Adaptations from the upstream file (see image-build-push-hotel.yml and
 # demo-create.yml for how this is used):
 #   - The 7 services that had `build:` blocks now reference pre-built images
-#     in ACR instead (${ACR_REGISTRY}/${IMAGE_NAMESPACE}/hotel-<service>:${HOTEL_IMAGE_TAG}),
+#     in GHCR instead (${IMAGE_REGISTRY}/${IMAGE_NAMESPACE}/hotel-<service>:${HOTEL_IMAGE_TAG}),
 #     built by image-build-push-hotel.yml from the upstream repo's source.
 #     This means demo-create.yml never needs to clone/read the private
-#     fault-injector repo at deploy time -- only `az acr login` (OIDC,
-#     already set up for CloudMax's own images) plus `docker compose pull`.
+#     fault-injector repo at deploy time -- only `docker login ghcr.io`
+#     (GITHUB_TOKEN, already set up for CloudMax's own images) plus
+#     `docker compose pull`.
 #   - Dropped the dev-mode `./src/...:/app` bind-mounts on search-service,
 #     booking-service, and booking-post-processing-service -- those existed
 #     only for upstream's local hot-reload workflow and would otherwise
@@ -38,7 +39,7 @@
 
 services:
   nodejs-bff:
-    image: ${ACR_REGISTRY}/${IMAGE_NAMESPACE}/hotel-nodejs-bff:${HOTEL_IMAGE_TAG}
+    image: ${IMAGE_REGISTRY}/${IMAGE_NAMESPACE}/hotel-nodejs-bff:${HOTEL_IMAGE_TAG}
     labels:
       service: nodejs-bff
     ports:
@@ -71,7 +72,7 @@ services:
     restart: unless-stopped
 
   search-service:
-    image: ${ACR_REGISTRY}/${IMAGE_NAMESPACE}/hotel-search-service:${HOTEL_IMAGE_TAG}
+    image: ${IMAGE_REGISTRY}/${IMAGE_NAMESPACE}/hotel-search-service:${HOTEL_IMAGE_TAG}
     ports:
       - "8083:8000"
     environment:
@@ -99,7 +100,7 @@ services:
     restart: always
 
   authentication-service:
-    image: ${ACR_REGISTRY}/${IMAGE_NAMESPACE}/hotel-authentication-service:${HOTEL_IMAGE_TAG}
+    image: ${IMAGE_REGISTRY}/${IMAGE_NAMESPACE}/hotel-authentication-service:${HOTEL_IMAGE_TAG}
     labels:
       service: authentication-service
     ports:
@@ -133,7 +134,7 @@ services:
         max-file: "1"
 
   booking-service:
-    image: ${ACR_REGISTRY}/${IMAGE_NAMESPACE}/hotel-booking-service:${HOTEL_IMAGE_TAG}
+    image: ${IMAGE_REGISTRY}/${IMAGE_NAMESPACE}/hotel-booking-service:${HOTEL_IMAGE_TAG}
     labels:
       service: booking-service
     ports:
@@ -217,7 +218,7 @@ services:
     restart: unless-stopped
 
   frontend:
-    image: ${ACR_REGISTRY}/${IMAGE_NAMESPACE}/hotel-frontend:${HOTEL_IMAGE_TAG}
+    image: ${IMAGE_REGISTRY}/${IMAGE_NAMESPACE}/hotel-frontend:${HOTEL_IMAGE_TAG}
     labels:
       service: frontend
     ports:
@@ -252,7 +253,7 @@ services:
     restart: unless-stopped
 
   invoice-service:
-    image: ${ACR_REGISTRY}/${IMAGE_NAMESPACE}/hotel-invoice-service:${HOTEL_IMAGE_TAG}
+    image: ${IMAGE_REGISTRY}/${IMAGE_NAMESPACE}/hotel-invoice-service:${HOTEL_IMAGE_TAG}
     labels:
       service: invoice-service
     ports:
@@ -276,7 +277,7 @@ services:
     restart: unless-stopped
 
   booking-post-processing-service:
-    image: ${ACR_REGISTRY}/${IMAGE_NAMESPACE}/hotel-booking-post-processing-service:${HOTEL_IMAGE_TAG}
+    image: ${IMAGE_REGISTRY}/${IMAGE_NAMESPACE}/hotel-booking-post-processing-service:${HOTEL_IMAGE_TAG}
     labels:
       service: booking-post-processing-service
     environment:

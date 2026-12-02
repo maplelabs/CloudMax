@@ -30,9 +30,12 @@
 #     with access to maplelabs/fault-injector needs to generate this PAT and
 #     add it via repo Settings -> Secrets and variables -> Actions, or
 #     `gh secret set FAULT_INJECTOR_READ_TOKEN -R maplelabs/CloudMax`.
-#   - Azure OIDC (azure/login, same CloudMaX-App-GitHub-Int identity as
-#     image-build-push.yml) for `az acr login` -- no registry password
-#     stored, same as CloudMax's own images.
+#   - This job's own short-lived GITHUB_TOKEN, via the `packages: write`
+#     permission below, for pushing to GHCR -- no Azure identity needed
+#     here at all (previously Azure OIDC + `az acr login` when this
+#     pushed to ACR; migrated off ACR along with image-build-push.yml to
+#     avoid its flat per-registry monthly cost). Packages are created
+#     PRIVATE under the `maplelabs` org, same visibility model ACR had.
 #
 # Manually triggered only -- the hotel app has its own release cadence in
 # its own repo, independent of CloudMax's push-to-main. Re-run this whenever
@@ -49,7 +52,7 @@ on:
 
 permissions:
   contents: read
-  id-token: write
+  packages: write
 
 concurrency:
   group: image-build-push-hotel
@@ -96,12 +99,6 @@ jobs:
           echo "::error::Repository secret FAULT_INJECTOR_READ_TOKEN is not set. Add a read-only, fine-grained GitHub PAT scoped to maplelabs/fault-injector before this pipeline can check it out."
           exit 1
 
-      - name: Fail fast if registry is not configured
-        if: ${{ vars.ACR_REGISTRY == '' }}
-        run: |
-          echo "::error::Repository variable ACR_REGISTRY is not set. Configure it before this pipeline can push images."
-          exit 1
-
       - name: Checkout fault-injector
         uses: actions/checkout@v4
         with:
@@ -119,20 +116,17 @@ jobs:
           if [ -z "$NAMESPACE" ]; then
             NAMESPACE="cloudmax"
           fi
+          # GHCR requires an all-lowercase repository path.
+          OWNER_LOWER="$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')"
           echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
-          echo "image_repo=${{ vars.ACR_REGISTRY }}/${NAMESPACE}/${{ matrix.component.image }}" >> "$GITHUB_OUTPUT"
+          echo "image_repo=ghcr.io/${OWNER_LOWER}/${NAMESPACE}/${{ matrix.component.image }}" >> "$GITHUB_OUTPUT"
 
-      - name: Azure login (OIDC)
-        uses: azure/login@v2
+      - name: Log in to GHCR (no stored registry password)
+        uses: docker/login-action@v3
         with:
-          client-id: ${{ secrets.AZURE_CLIENT_ID }}
-          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
-          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
-
-      - name: Log in to ACR via az acr login (no stored registry password)
-        run: |
-          ACR_NAME="$(echo "${{ vars.ACR_REGISTRY }}" | cut -d'.' -f1)"
-          az acr login --name "${ACR_NAME}"
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -147,7 +141,3 @@ jobs:
             ${{ steps.meta.outputs.image_repo }}:sha-${{ steps.meta.outputs.short_sha }}
             ${{ steps.meta.outputs.image_repo }}:latest
           provenance: false
-
-      - name: Azure logout
-        if: always()
-        run: az logout || true

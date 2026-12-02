@@ -83,7 +83,7 @@
 #
 # This VM never clones or reads the private maplelabs/fault-injector repo at
 # all. All 11 custom-built services across the hotel app (7) and the
-# fault-injector platform (4) are pre-built and published to ACR by the
+# fault-injector platform (4) are pre-built and published to GHCR by the
 # separate image-build-push-hotel.yml pipeline (which does need read access
 # to that repo, via a repo secret, FAULT_INJECTOR_READ_TOKEN -- a
 # fine-grained, read-only PAT, used only at build time inside that
@@ -92,12 +92,13 @@
 # config/database-init/dashboard/DAG/fault-definition assets are vendored
 # into THIS repo under infra/hotel-app/ and infra/fault-injector/ -- see
 # each directory's docker-compose.yml header comment for the exact
-# adaptations made. This demo VM only needs `az acr login` (OIDC, already
-# set up for CloudMax's own images) plus `docker compose pull` -- the same
-# no-PAT-on-the-VM posture as the CloudMax deploy step above. The one
-# exception is fault-injector's own Docker-socket requirement (see
-# infra/fault-injector/docker-compose.yml header comment) -- a deliberate,
-# acknowledged elevation needed for it to actually execute faults.
+# adaptations made. This demo VM only needs `docker login ghcr.io`
+# (GITHUB_TOKEN, already set up for CloudMax's own images) plus
+# `docker compose pull` -- the same no-PAT-on-the-VM posture as the
+# CloudMax deploy step above. The one exception is fault-injector's own
+# Docker-socket requirement (see infra/fault-injector/docker-compose.yml
+# header comment) -- a deliberate, acknowledged elevation needed for it to
+# actually execute faults.
 #
 # Networking: all three docker-compose projects keep their own private
 # bridge networks (no compose file declares an external/shared one, so none
@@ -155,10 +156,13 @@ on:
         default: true
 
 # Least-privilege: read-only repo access, plus the OIDC id-token needed for
-# Azure login. No write access to repo contents/packages is requested.
+# Azure login (VM provisioning/control). packages: read lets this job's own
+# GITHUB_TOKEN pull the private GHCR images published by image-build-push.yml
+# and image-build-push-hotel.yml -- no separate registry credential needed.
 permissions:
   contents: read
   id-token: write
+  packages: read
 
 # Avoid two concurrent creates for the same demo racing each other and
 # double-provisioning / conflicting Terraform state.
@@ -256,6 +260,13 @@ jobs:
           ARM_USE_OIDC: "true"
           TF_VAR_demo_name: ${{ inputs.demo_name }}
           TF_VAR_resource_group_name: ${{ vars.DEMO_RESOURCE_GROUP }}
+          # NOTE: container_registry_id / the resulting AcrPull role
+          # assignment is now vestigial -- the VM pulls from GHCR via
+          # docker login (GITHUB_TOKEN), not its managed identity, since
+          # the GHCR migration above. Left wired through for now (it's a
+          # no-cost RBAC assignment); remove this var and the Terraform
+          # module's azurerm_role_assignment.acr_pull once ACR itself is
+          # decommissioned.
           TF_VAR_container_registry_id: ${{ vars.ACR_REGISTRY_ID }}
           TF_VAR_key_vault_id: ${{ vars.DEMO_KEY_VAULT_ID }}
           TF_VAR_os_disk_snapshot_id: ${{ steps.snapshots.outputs.os_snapshot_id }}
@@ -388,14 +399,16 @@ jobs:
                 git checkout --quiet "${COMMIT_SHA_ARG}"
               fi
 
-              ACR_NAME=$(echo "${{ vars.ACR_REGISTRY }}" | cut -d"." -f1)
-              az acr login --name "$ACR_NAME"
+              # GHCR login (private packages) -- reuses the same short-lived
+              # GITHUB_TOKEN already passed in for the git clone above, now
+              # via `docker login` instead of `az acr login`.
+              echo "${GITHUB_TOKEN_ARG}" | docker login ghcr.io -u x-access-token --password-stdin
 
               # Key Vault name is the last path segment of the resource ID.
               KV_NAME=$(basename "${KEY_VAULT_ID_ARG}")
               export POSTGRES_PASSWORD=$(az keyvault secret show --vault-name "$KV_NAME" --name postgres-password --query value -o tsv)
               export REDIS_QUEUE_AUTH=$(az keyvault secret show --vault-name "$KV_NAME" --name redis-queue-auth --query value -o tsv)
-              export ACR_REGISTRY="${{ vars.ACR_REGISTRY }}"
+              export IMAGE_REGISTRY="ghcr.io/maplelabs"
               export IMAGE_NAMESPACE="${{ vars.IMAGE_NAMESPACE }}"
               export IMAGE_TAG="latest"
 
@@ -623,10 +636,10 @@ jobs:
           OUTPUT=$(az vm run-command invoke \
             --ids "$VM_ID" \
             --command-id RunShellScript \
-            --parameters "${{ vars.ACR_REGISTRY }}" "${{ vars.IMAGE_NAMESPACE }}" "latest" "${{ steps.target.outputs.public_ip }}" \
+            --parameters "${{ secrets.GITHUB_TOKEN }}" "${{ vars.IMAGE_NAMESPACE }}" "latest" "${{ steps.target.outputs.public_ip }}" \
             --scripts '
               set -eu
-              ACR_REGISTRY_ARG="$1"
+              GITHUB_TOKEN_ARG="$1"
               IMAGE_NAMESPACE_ARG="$2"
               HOTEL_IMAGE_TAG_ARG="$3"
               PUBLIC_IP_ARG="$4"
@@ -639,15 +652,15 @@ jobs:
                 exit 1
               fi
 
-              az login --identity
-
-              ACR_NAME=$(echo "${ACR_REGISTRY_ARG}" | cut -d"." -f1)
-              az acr login --name "$ACR_NAME"
+              # GHCR login (private packages) -- same GITHUB_TOKEN pattern as
+              # the CloudMax deploy step above, via docker login instead of
+              # az acr login (no Azure identity needed for this anymore).
+              echo "${GITHUB_TOKEN_ARG}" | docker login ghcr.io -u x-access-token --password-stdin
 
               cd /opt/cloudmax/infra/hotel-app
 
               export COMPOSE_PROJECT_NAME=hotel
-              export ACR_REGISTRY="${ACR_REGISTRY_ARG}"
+              export IMAGE_REGISTRY="ghcr.io/maplelabs"
               export IMAGE_NAMESPACE="${IMAGE_NAMESPACE_ARG}"
               export HOTEL_IMAGE_TAG="${HOTEL_IMAGE_TAG_ARG}"
               export PUBLIC_IP="${PUBLIC_IP_ARG}"
@@ -809,10 +822,10 @@ jobs:
           OUTPUT=$(az vm run-command invoke \
             --ids "$VM_ID" \
             --command-id RunShellScript \
-            --parameters "${{ vars.ACR_REGISTRY }}" "${{ vars.IMAGE_NAMESPACE }}" "latest" \
+            --parameters "${{ secrets.GITHUB_TOKEN }}" "${{ vars.IMAGE_NAMESPACE }}" "latest" \
             --scripts '
               set -eu
-              ACR_REGISTRY_ARG="$1"
+              GITHUB_TOKEN_ARG="$1"
               IMAGE_NAMESPACE_ARG="$2"
               FAULT_INJECTOR_IMAGE_TAG_ARG="$3"
               if [ -z "${IMAGE_NAMESPACE_ARG}" ]; then
@@ -824,15 +837,15 @@ jobs:
                 exit 1
               fi
 
-              az login --identity
-
-              ACR_NAME=$(echo "${ACR_REGISTRY_ARG}" | cut -d"." -f1)
-              az acr login --name "$ACR_NAME"
+              # GHCR login (private packages) -- same GITHUB_TOKEN pattern as
+              # the CloudMax deploy step above, via docker login instead of
+              # az acr login (no Azure identity needed for this anymore).
+              echo "${GITHUB_TOKEN_ARG}" | docker login ghcr.io -u x-access-token --password-stdin
 
               cd /opt/cloudmax/infra/fault-injector
 
               export COMPOSE_PROJECT_NAME=faultinjector
-              export ACR_REGISTRY="${ACR_REGISTRY_ARG}"
+              export IMAGE_REGISTRY="ghcr.io/maplelabs"
               export IMAGE_NAMESPACE="${IMAGE_NAMESPACE_ARG}"
               export FAULT_INJECTOR_IMAGE_TAG="${FAULT_INJECTOR_IMAGE_TAG_ARG}"
 
@@ -901,10 +914,10 @@ jobs:
           az vm run-command invoke \
             --ids "$VM_ID" \
             --command-id RunShellScript \
-            --parameters "${{ vars.ACR_REGISTRY }}" "${{ vars.IMAGE_NAMESPACE }}" "latest" "${{ steps.target.outputs.public_ip }}" \
+            --parameters "${{ secrets.GITHUB_TOKEN }}" "${{ vars.IMAGE_NAMESPACE }}" "latest" "${{ steps.target.outputs.public_ip }}" \
             --scripts '
               set -eu
-              ACR_REGISTRY_ARG="$1"
+              GITHUB_TOKEN_ARG="$1"
               IMAGE_NAMESPACE_ARG="$2"
               HOTEL_IMAGE_TAG_ARG="$3"
               PUBLIC_IP_ARG="$4"
@@ -960,13 +973,14 @@ jobs:
               if [ -z "$GRAFANA_API_KEY" ]; then
                 echo "::warning::Failed to mint a Grafana service-account token -- grafana-mcp-server will run without a working GRAFANA_API_KEY."
               else
-              az login --identity
-              ACR_NAME=$(echo "${ACR_REGISTRY_ARG}" | cut -d"." -f1)
-              az acr login --name "$ACR_NAME"
+              # GHCR login (private packages) -- same GITHUB_TOKEN pattern as
+              # the CloudMax deploy step above, via docker login instead of
+              # az acr login (no Azure identity needed for this anymore).
+              echo "${GITHUB_TOKEN_ARG}" | docker login ghcr.io -u x-access-token --password-stdin
 
               cd /opt/cloudmax/infra/hotel-app
               export COMPOSE_PROJECT_NAME=hotel
-              export ACR_REGISTRY="${ACR_REGISTRY_ARG}"
+              export IMAGE_REGISTRY="ghcr.io/maplelabs"
               export IMAGE_NAMESPACE="${IMAGE_NAMESPACE_ARG}"
               export HOTEL_IMAGE_TAG="${HOTEL_IMAGE_TAG_ARG}"
               export PUBLIC_IP="${PUBLIC_IP_ARG}"
