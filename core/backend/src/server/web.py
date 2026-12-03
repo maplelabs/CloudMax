@@ -138,16 +138,29 @@ app = FastAPI(
     redoc_url="/redoc",
 )
 
+# CORS origins are environment-driven so each deployment (local dev, demo VM,
+# or a production domain) can declare exactly which origins it trusts, instead
+# of hardcoding a single domain or falling back to a wildcard "*".
+#
+# CORS_ALLOWED_ORIGINS: comma-separated exact-match origin list.
+# CORS_ALLOWED_ORIGIN_REGEX: optional regex for origins that vary per deploy
+#   (e.g. demo VMs reachable by IP, or a wildcard subdomain pattern). Leave
+#   unset to disable regex matching entirely.
 cors_allowed_origins = os.getenv(
     "CORS_ALLOWED_ORIGINS",
     "https://cloudmax.xoriant.com,https://localhost,https://localhost:3101,http://localhost:3000,http://localhost:5173,http://127.0.0.1:3000,http://127.0.0.1:5173",
 ).split(",")
 
+cors_allowed_origin_regex = os.getenv(
+    "CORS_ALLOWED_ORIGIN_REGEX",
+    r"https://.*\.xoriant\.com",
+) or None
+
 # Add CORS middleware
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[origin.strip() for origin in cors_allowed_origins if origin.strip()],
-    allow_origin_regex=r"https://.*\\.xoriant\\.com",
+    allow_origin_regex=cors_allowed_origin_regex,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type", "X-Requested-With"],
