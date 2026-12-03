@@ -1,7 +1,7 @@
 import logging
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from sqlalchemy import select, func, or_, delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -17,6 +17,7 @@ from src.server.models.api.auth import (
     UserListResponse,
     UserCreate,
     UserLogin,
+    RefreshTokenRequest,
     Token,
     UpdatePassword,
     AdminResetPassword,
@@ -37,6 +38,55 @@ from src.server.utilities.auth_utils import (
 logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["auth"])
+
+_LOGIN_ATTEMPT_WINDOW_SECONDS = 300
+_LOGIN_MAX_ATTEMPTS = 5
+# Keyed by (client_ip, email) rather than email alone: an email-only key lets
+# anyone lock a known/guessed victim email out of login for the window just
+# by sending throwaway requests, with no credentials needed. Keying by
+# IP+email still stops credential-stuffing against one account from one
+# source, without making the account itself a target for anyone who just
+# knows its email.
+_login_attempts: dict[tuple[str, str], list[datetime]] = {}
+
+
+def _get_client_ip(request: Request) -> str:
+    # Best-effort client IP, honoring a reverse proxy's X-Forwarded-For if present.
+    forwarded_for = request.headers.get("x-forwarded-for")
+    if forwarded_for:
+        return forwarded_for.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
+def _prune_expired_login_attempts(now: datetime) -> None:
+    # Sweep every key (not just the one being checked this call) so that
+    # entries for throwaway/random emails or many source IPs don't linger in
+    # memory forever once their attempts age out of the window. Bounds
+    # steady-state dict size to "pairs active within the last window",
+    # instead of "every pair ever seen since process start".
+    expired_keys = []
+    for k, timestamps in _login_attempts.items():
+        timestamps[:] = [ts for ts in timestamps if (now - ts).total_seconds() < _LOGIN_ATTEMPT_WINDOW_SECONDS]
+        if not timestamps:
+            expired_keys.append(k)
+    for k in expired_keys:
+        del _login_attempts[k]
+
+
+def _enforce_login_rate_limit(request: Request, email: str) -> None:
+    # Reject repeated login attempts for the same (client IP, email) pair within a short window.
+    now = datetime.now(timezone.utc)
+    _prune_expired_login_attempts(now)
+
+    client_ip = _get_client_ip(request)
+    key = (client_ip, email)
+    attempts = _login_attempts.setdefault(key, [])
+
+    if len(attempts) >= _LOGIN_MAX_ATTEMPTS:
+        logger.warning(f"[LOGIN] Rate limit exceeded | client_ip={client_ip} email={email} attempts={len(attempts)}")
+        raise HTTPException(status_code=429, detail="Too many login attempts. Please try again later.")
+
+    attempts.append(now)
 
 
 # === Global Async DB Error Handler ===
@@ -127,13 +177,15 @@ async def register(
 
 @router.post("/users/login", response_model=Token)
 @handle_db_errors
-async def login(user: UserLogin, db: AsyncSession = Depends(get_db_session)):
+async def login(request: Request, user: UserLogin, db: AsyncSession = Depends(get_db_session)):
     """
     Authenticate a user and issue JWT tokens.
     - Verifies credentials.
     - Stores refresh token in DB (hashed) for session tracking.
     """
     logger.info(f"[LOGIN] Login attempt | email={user.email}")
+    _enforce_login_rate_limit(request, str(user.email))
+
     res = await db.execute(select(User).where(User.email == user.email))
     db_user = res.scalars().first()
 
@@ -149,8 +201,6 @@ async def login(user: UserLogin, db: AsyncSession = Depends(get_db_session)):
 
     data = {
         "sub": str(db_user.id),
-        "email": db_user.email,
-        "username": db_user.username,
         "admin": db_user.admin,
     }
 
@@ -176,14 +226,15 @@ async def login(user: UserLogin, db: AsyncSession = Depends(get_db_session)):
 
 @router.post("/users/refresh", response_model=Token)
 @handle_db_errors
-async def refresh_token(refresh_token: str, db: AsyncSession = Depends(get_db_session)):
+async def refresh_token(payload: RefreshTokenRequest = Body(...), db: AsyncSession = Depends(get_db_session)):
     """
     Refresh access tokens using a valid refresh token.
     - Validates JWT and verifies the hashed token in DB.
     - Checks expiry and user validity.
-    - Rotates refresh tokens in place .
+    - Rotates refresh tokens in place.
     """
     logger.info("[REFRESH] Token refresh request received")
+    refresh_token = payload.refresh_token
 
     payload = decode_token(refresh_token)
     if not payload or payload.get("type") != "refresh":
@@ -222,14 +273,12 @@ async def refresh_token(refresh_token: str, db: AsyncSession = Depends(get_db_se
 
     data = {
         "sub": str(user.id),
-        "email": user.email,
-        "username": user.username,
         "admin": user.admin,
     }
 
     access_token = create_access_token(data)
     new_refresh_token, new_expiry = create_refresh_token(data)
-    matched_token.token = hash_token(new_refresh_token)
+    matched_token.token_hash = hash_token(new_refresh_token)
     matched_token.expires_at = new_expiry
 
     db.add(matched_token)
