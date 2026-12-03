@@ -10,23 +10,21 @@
 # CloudMaX-App-GitHub-Int App Registration -- DEMO-01.5's as-built identity,
 # which also handles IMG-01's AcrPush) -- no client secret stored.
 #
-# KNOWN GAP (see DEMO-01.5 doc, Sec 5): secrets are repo-level, not
-# Environment-level. A `demo` GitHub Environment was created but is left
-# ungated (no required reviewers) for now, and is deliberately NOT
-# referenced by this job (see note below) -- so there is currently no
-# reviewer gate beyond who has workflow_dispatch access to the repo.
+# This job targets the `demo` GitHub Environment so that the OIDC token's
+# subject claim is `repo:<org>/<repo>:environment:demo`, independent of
+# which branch/ref the workflow was dispatched from. This makes
+# workflow_dispatch branch-agnostic: dispatching from any branch produces
+# the same subject, authorized by a single federated credential on
+# CloudMaX-App-GitHub-Int (subject:
+# `repo:maplelabs@10050759/CloudMax@1381322168:environment:demo`), instead
+# of needing one federated credential per branch. A separate, older
+# branch-ref-based credential (pinned to refs/heads/main) still exists
+# alongside it for anything not yet updated to target this environment.
 #
-# NOTE: this job intentionally does NOT set `environment: demo`. GitHub's
-# OIDC token subject claim changes to `repo:<org>/<repo>:environment:<name>`
-# for any job that targets an Environment -- overriding the branch-ref
-# subject (`repo:...:ref:refs/heads/main`) that CloudMaX-App-GitHub-Int's
-# federated credential is actually configured for, regardless of what
-# triggered the run. Setting `environment: demo` here caused a real
-# AADSTS700213 failure ("No matching federated identity record") when
-# tested. If/when the `demo` Environment gets required-reviewer protection
-# (making it worth referencing), a matching federated credential subject
-# (`repo:maplelabs/CloudMax:environment:demo`) must be added to the App
-# Registration first, or this job will fail Azure login again.
+# KNOWN GAP (see DEMO-01.5 doc, Sec 5): secrets are repo-level, not
+# Environment-level. The `demo` Environment currently has no required
+# reviewers configured, so targeting it only removes the branch
+# restriction -- it does not add an approval gate.
 #
 # This workflow intentionally only triggers on workflow_dispatch -- never on
 # pull_request or any fork-triggerable event, since the identity it assumes
@@ -174,6 +172,7 @@ jobs:
   create:
     name: Provision & deploy demo
     runs-on: ubuntu-latest
+    environment: demo
     steps:
       - name: Checkout
         uses: actions/checkout@v4
