@@ -36,30 +36,26 @@ logger = logging.getLogger(__name__)
 
 
 def _sanitize_error_detail(detail):
-    """Return a safe client-facing error message and avoid leaking internal details."""
-    if isinstance(detail, dict):
+    """
+    Return a safe client-facing error message for an HTTPException's `detail`.
+
+    This only guards against *structured* detail payloads (dict/list), which
+    can accidentally carry internal objects (e.g. raw validation error
+    structures, exception args) that were never meant to reach the client.
+
+    Plain string details are intentionally passed through unchanged: raising
+    `HTTPException(status_code=400, detail="...")` across the codebase is how
+    every endpoint already communicates specific, non-sensitive validation
+    errors to the frontend (e.g. "Email already registered", "At least one
+    file must be provided", "Runbook with ID '{id}' not found"). An
+    allowlist-based keyword filter here would silently replace all of those
+    with a generic "Request failed", breaking both the UI's error messages
+    and any tests asserting on them. Genuine internal-detail leakage (stack
+    traces, DB errors, etc.) is handled separately below for status >= 500.
+    """
+    if isinstance(detail, (dict, list)):
         return "Request failed"
-    if isinstance(detail, list):
-        return "Request failed"
-    if isinstance(detail, str):
-        normalized = detail.lower()
-        allowlist = [
-            "invalid credentials",
-            "too many login attempts",
-            "not found",
-            "unauthorized",
-            "forbidden",
-            "invalid request",
-            "token expired",
-            "token revoked",
-            "request failed",
-            "bad request",
-            "rate limit",
-        ]
-        if any(item in normalized for item in allowlist):
-            return detail
-        return "Request failed"
-    return "Request failed"
+    return detail if isinstance(detail, str) else "Request failed"
 
 
 @asynccontextmanager
@@ -175,10 +171,12 @@ async def request_validation_exception_handler(request: Request, exc: RequestVal
 
 @app.exception_handler(HTTPException)
 async def http_exception_handler(request: Request, exc: HTTPException):
-    safe_detail = _sanitize_error_detail(exc.detail)
     if exc.status_code >= 500:
+        # Only 5xx responses risk leaking internal details (stack traces, DB
+        # errors, etc.), so only these get replaced with a generic message.
         logger.exception(f"[HTTP-ERROR] Server error | path={request.url.path}")
         return JSONResponse(status_code=500, content={"detail": "Internal server error"})
+    safe_detail = _sanitize_error_detail(exc.detail)
     return JSONResponse(status_code=exc.status_code, content={"detail": safe_detail})
 
 

@@ -1,7 +1,7 @@
 import logging
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Body, Depends, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from sqlalchemy import select, func, or_, delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -41,17 +41,49 @@ router = APIRouter(tags=["auth"])
 
 _LOGIN_ATTEMPT_WINDOW_SECONDS = 300
 _LOGIN_MAX_ATTEMPTS = 5
-_login_attempts: dict[str, list[datetime]] = {}
+# Keyed by (client_ip, email) rather than email alone: an email-only key lets
+# anyone lock a known/guessed victim email out of login for the window just
+# by sending throwaway requests, with no credentials needed. Keying by
+# IP+email still stops credential-stuffing against one account from one
+# source, without making the account itself a target for anyone who just
+# knows its email.
+_login_attempts: dict[tuple[str, str], list[datetime]] = {}
 
 
-def _enforce_login_rate_limit(email: str) -> None:
-    """Reject repeated login attempts for the same email within a short window."""
+def _get_client_ip(request: Request) -> str:
+    # Best-effort client IP, honoring a reverse proxy's X-Forwarded-For if present.
+    forwarded_for = request.headers.get("x-forwarded-for")
+    if forwarded_for:
+        return forwarded_for.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
+def _prune_expired_login_attempts(now: datetime) -> None:
+    # Sweep every key (not just the one being checked this call) so that
+    # entries for throwaway/random emails or many source IPs don't linger in
+    # memory forever once their attempts age out of the window. Bounds
+    # steady-state dict size to "pairs active within the last window",
+    # instead of "every pair ever seen since process start".
+    expired_keys = []
+    for k, timestamps in _login_attempts.items():
+        timestamps[:] = [ts for ts in timestamps if (now - ts).total_seconds() < _LOGIN_ATTEMPT_WINDOW_SECONDS]
+        if not timestamps:
+            expired_keys.append(k)
+    for k in expired_keys:
+        del _login_attempts[k]
+
+
+def _enforce_login_rate_limit(request: Request, email: str) -> None:
+    # Reject repeated login attempts for the same (client IP, email) pair within a short window.
     now = datetime.now(timezone.utc)
-    attempts = _login_attempts.setdefault(email, [])
-    attempts[:] = [attempt_ts for attempt_ts in attempts if (now - attempt_ts).total_seconds() < _LOGIN_ATTEMPT_WINDOW_SECONDS]
+    _prune_expired_login_attempts(now)
+
+    client_ip = _get_client_ip(request)
+    key = (client_ip, email)
+    attempts = _login_attempts.setdefault(key, [])
 
     if len(attempts) >= _LOGIN_MAX_ATTEMPTS:
-        logger.warning(f"[LOGIN] Rate limit exceeded | email={email} attempts={len(attempts)}")
+        logger.warning(f"[LOGIN] Rate limit exceeded | client_ip={client_ip} email={email} attempts={len(attempts)}")
         raise HTTPException(status_code=429, detail="Too many login attempts. Please try again later.")
 
     attempts.append(now)
@@ -145,14 +177,14 @@ async def register(
 
 @router.post("/users/login", response_model=Token)
 @handle_db_errors
-async def login(user: UserLogin, db: AsyncSession = Depends(get_db_session)):
+async def login(request: Request, user: UserLogin, db: AsyncSession = Depends(get_db_session)):
     """
     Authenticate a user and issue JWT tokens.
     - Verifies credentials.
     - Stores refresh token in DB (hashed) for session tracking.
     """
     logger.info(f"[LOGIN] Login attempt | email={user.email}")
-    _enforce_login_rate_limit(str(user.email))
+    _enforce_login_rate_limit(request, str(user.email))
 
     res = await db.execute(select(User).where(User.email == user.email))
     db_user = res.scalars().first()
