@@ -1,6 +1,11 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import apiClient from '../service/api';
-import { RunbooksResponse, RunbooksQueryParams, BulkDeleteResponse } from '../types/runbooks';
+import {
+  RunbookDraftsResponse,
+  RunbooksResponse,
+  RunbooksQueryParams,
+  BulkDeleteResponse
+} from '../types/runbooks';
 
 export const fetchRunbooks = async (params: RunbooksQueryParams = {}): Promise<RunbooksResponse> => {
   const { page = 1, page_size = 10, search, semantic_search } = params;
@@ -36,6 +41,15 @@ export const fetchRunbookById = async (id: string) => {
   }
 
   return runbook;
+};
+
+export const fetchRunbookDrafts = async (): Promise<RunbookDraftsResponse> => {
+  const response = await apiClient.get('/runbooks/drafts');
+  return response.data;
+};
+
+export const approveRunbookDraft = async (id: string): Promise<void> => {
+  await apiClient.post(`/runbooks/${id}/approve`);
 };
 
 export const deleteRunbook = async (id: string): Promise<void> => {
@@ -89,6 +103,26 @@ export const useRunbook = (id: string) => {
     queryFn: () => fetchRunbookById(id),
     enabled: !!id, // avoids running the query if id is undefined/null
     staleTime: 5 * 60 * 1000,
+  });
+};
+
+export const useRunbookDrafts = () => {
+  return useQuery({
+    queryKey: ['runbook-drafts'],
+    queryFn: fetchRunbookDrafts,
+    staleTime: 30 * 1000,
+  });
+};
+
+export const useApproveRunbookDraft = () => {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: approveRunbookDraft,
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['runbook-drafts'] });
+      queryClient.invalidateQueries({ queryKey: ['runbooks'] });
+    },
   });
 };
 
@@ -152,6 +186,7 @@ export const useUpdateRunbook = () => {
     onSuccess: (data, variables) => {
       // Invalidate and refetch runbooks list and individual runbook
       queryClient.invalidateQueries({ queryKey: ['runbooks'] });
+      queryClient.invalidateQueries({ queryKey: ['runbook-drafts'] });
       queryClient.invalidateQueries({ queryKey: ['runbook', variables.id] });
     },
     onError: (error) => {

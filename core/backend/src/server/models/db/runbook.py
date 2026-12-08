@@ -3,7 +3,7 @@ Database models for Runbook storage.
 Defines the schema for PostgreSQL tables using SQLAlchemy.
 """
 from pgvector.sqlalchemy import Vector
-from sqlalchemy import Column, Integer, String, Text, Index, Enum, text
+from sqlalchemy import Boolean, Column, Integer, String, Text, Index, Enum, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import mapped_column
 
@@ -78,11 +78,13 @@ class Runbook(TimestampMixin, Base):
 
     # Source tracking
     source_type = Column(
-        Enum('file', 'confluence', 'github', 'google_docs', name='runbook_source_type'),
+        Enum('file', 'confluence', 'github', 'google_docs', 'ai_generated', name='runbook_source_type'),
         nullable=False,
         server_default='file',
         doc="Source of the runbook content (file, confluence, github, google_docs, etc.)"
     )
+
+    is_draft = Column(Boolean, nullable=False, server_default=text("false"))
 
     source_metadata = Column(
         JSONB,

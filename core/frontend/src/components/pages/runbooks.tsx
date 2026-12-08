@@ -29,10 +29,18 @@ import {
   FileText,
   AlertCircle,
   Loader2,
-  Plus
+  Plus,
+  Check
 } from "lucide-react";
 import { cn } from "../ui/utils";
-import { useRunbooks, useDeleteRunbook, useBulkDeleteRunbooks, formatFileSize } from "../../hooks/useRunbooks";
+import {
+  useRunbooks,
+  useDeleteRunbook,
+  useBulkDeleteRunbooks,
+  useRunbookDrafts,
+  useApproveRunbookDraft,
+  formatFileSize
+} from "../../hooks/useRunbooks";
 import { useDebounce } from "../../hooks/useDebounce";
 import { useConfig } from "../../hooks/useConfig";
 import { SearchInput } from "../runbooks/SearchInput";
@@ -44,7 +52,7 @@ import { AddRunbooksDialog } from "../dialogs/AddRunbooksDialog";
 export interface LegacyRunbook {
   id: string;
   title: string;
-  source: 'file' | 'confluence';
+  source: 'file' | 'confluence' | 'ai_generated';
   lastUpdated: string;
   size?: number;
   content: string;
@@ -79,6 +87,14 @@ export function Runbooks({ onViewRunbook }: RunbooksProps) {
 
   // Use React Query hooks
   const deleteRunbookMutation = useDeleteRunbook();
+  const approveDraftMutation = useApproveRunbookDraft();
+  const {
+    data: runbookDrafts = [],
+    isLoading: draftsLoading,
+    isError: draftsError,
+    refetch: refetchDrafts
+  } = useRunbookDrafts();
+  const [approvingDraftId, setApprovingDraftId] = useState<string | null>(null);
 
   // Use React Query hook to fetch runbooks with search
   const {
@@ -131,7 +147,8 @@ export function Runbooks({ onViewRunbook }: RunbooksProps) {
     // Return source type as-is with proper capitalization
     const sourceMap: Record<string, string> = {
       'file': 'File',
-      'confluence': 'Confluence'
+      'confluence': 'Confluence',
+      'ai_generated': 'AI-generated'
     };
     return sourceMap[source] || source;
   };
@@ -217,6 +234,19 @@ export function Runbooks({ onViewRunbook }: RunbooksProps) {
     }
   };
 
+  const handleApproveDraft = async (draftId: string, title: string) => {
+    setApprovingDraftId(draftId);
+    try {
+      await approveDraftMutation.mutateAsync(draftId);
+      toast.success(`Runbook "${title}" approved and added to the library`);
+    } catch (error) {
+      console.error('Failed to approve runbook draft:', error);
+      toast.error(`Failed to approve "${title}". Please try again.`);
+    } finally {
+      setApprovingDraftId(null);
+    }
+  };
+
   return (
     <div className="p-6 space-y-6">
       {/* Header */}
@@ -295,6 +325,75 @@ export function Runbooks({ onViewRunbook }: RunbooksProps) {
         onOpenChange={setIsAddRunbooksDialogOpen}
         confluenceConfigured={confluenceConfigured}
       />
+
+      {(draftsLoading || draftsError || runbookDrafts.length > 0) && (
+        <Card className="p-5 space-y-4">
+          <div className="flex items-center justify-between">
+            <div>
+              <h2 className="text-lg font-semibold">Drafts awaiting review</h2>
+              <p className="text-sm text-muted-foreground">
+                AI-generated drafts stay out of the runbook library and alert triage until approved.
+              </p>
+            </div>
+            {!draftsLoading && !draftsError && (
+              <span className="text-sm text-muted-foreground">{runbookDrafts.length} pending</span>
+            )}
+          </div>
+
+          {draftsLoading ? (
+            <div className="flex items-center gap-2 text-sm text-muted-foreground">
+              <Loader2 className="h-4 w-4 animate-spin" />
+              Loading drafts...
+            </div>
+          ) : draftsError ? (
+            <div className="flex items-center gap-3 text-sm text-danger">
+              <AlertCircle className="h-4 w-4" />
+              Unable to load generated drafts.
+              <Button variant="outline" size="sm" onClick={() => refetchDrafts()}>
+                Try again
+              </Button>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {runbookDrafts.map((draft) => (
+                <details key={draft.id} className="rounded-md border border-border p-4">
+                  <summary className="cursor-pointer font-medium">{draft.name}</summary>
+                  <pre className="mt-3 max-h-80 overflow-auto whitespace-pre-wrap rounded bg-muted p-4 text-sm">
+                    {draft.content}
+                  </pre>
+                  <div className="mt-3 flex justify-end gap-2">
+                    <Button
+                      variant="outline"
+                      onClick={() => onViewRunbook({
+                        id: draft.id,
+                        title: draft.name,
+                        source: 'ai_generated',
+                        lastUpdated: draft.updated_at,
+                        size: new Blob([draft.content]).size,
+                        content: draft.content,
+                      })}
+                    >
+                      Review and edit
+                    </Button>
+                    <Button
+                      className="gap-2"
+                      disabled={approvingDraftId === draft.id}
+                      onClick={() => handleApproveDraft(draft.id, draft.name)}
+                    >
+                      {approvingDraftId === draft.id ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <Check className="h-4 w-4" />
+                      )}
+                      Approve and add to library
+                    </Button>
+                  </div>
+                </details>
+              ))}
+            </div>
+          )}
+        </Card>
+      )}
 
       {/* Search and Filter Bar */}
       <div className="py-4">
