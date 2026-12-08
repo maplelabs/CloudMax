@@ -2,6 +2,12 @@ x-shared-variables: &shared-variables
   # Use database config by default (set to "false" to use .env file instead)
   CONFIG_DB: "true"
 
+  # JWT signing secret. Set this explicitly (e.g. via a .env file) for any
+  # deployment that needs sessions to survive a backend restart. If left
+  # unset, the backend falls back to a random, process-local secret, which
+  # invalidates all sessions on every restart -- see auth_utils.py.
+  JWT_SECRET_KEY: ${JWT_SECRET_KEY:-}
+
   # redis server details for rq
   REDIS_QUEUE_HOST: redis
   REDIS_QUEUE_PORT: "6379"
@@ -27,6 +33,12 @@ x-shared-variables: &shared-variables
   #for chaos_workflow.py
   CHAOS_MAX_WORKFLOW_TIME_MINUTES: 30
   MCP_MTLS_ENABLED: ${MCP_MTLS_ENABLED:-false}
+
+  # CORS origins trusted by the backend API. Override per deployment (local
+  # dev, demo VM reachable by IP, production domain) instead of hardcoding
+  # a single domain or falling back to a wildcard "*".
+  CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-https://cloudmax.xoriant.com,https://localhost,https://localhost:3101,http://localhost:3000,http://localhost:5173,http://127.0.0.1:3000,http://127.0.0.1:5173}
+  CORS_ALLOWED_ORIGIN_REGEX: ${CORS_ALLOWED_ORIGIN_REGEX:-https://.*\.xoriant\.com}
 
   # Code Triage Agent Configuration (for testing without frontend)
   # NOTE: CODE_TRIAGE_* values are now managed via core/backend/.env for backend,
@@ -209,6 +221,10 @@ services:
       - "3100:80"       # HTTP (redirects to HTTPS)
     environment:
       - BACKEND_URL=http://backend:8000
+      # Optional CSP connect-src addition for deployments where the browser
+      # calls the backend cross-origin (e.g. a demo VM reachable by IP).
+      # Leave unset for the default same-origin /v1/ reverse-proxy setup.
+      - CSP_CONNECT_SRC_EXTRA=${CSP_CONNECT_SRC_EXTRA:-}
     depends_on:
       backend:
         condition: service_healthy

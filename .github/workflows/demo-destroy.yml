@@ -4,10 +4,10 @@
 # demo-env/<demo_name>.tfstate in the cloudmaxtfstate storage account).
 #
 # Mirrors demo-create.yml's OIDC auth and backend config exactly so it talks
-# to the same state file. Intentionally workflow_dispatch-only, same
-# reasoning as demo-create.yml (no `environment: demo`, no PR/fork triggers
-# -- see that workflow's header comment for the AADSTS700213 federated-
-# credential subject note).
+# to the same state file. Intentionally workflow_dispatch-only. Targets the
+# `demo` GitHub Environment for the same reason as demo-create.yml (OIDC
+# subject becomes `repo:<org>/<repo>:environment:demo`, independent of the
+# dispatching branch/ref) -- see that workflow's header comment for details.
 
 name: Destroy Demo Environment
 
@@ -31,6 +31,7 @@ jobs:
   destroy:
     name: Destroy demo resources
     runs-on: ubuntu-latest
+    environment: demo
     steps:
       - name: Checkout
         uses: actions/checkout@v4
