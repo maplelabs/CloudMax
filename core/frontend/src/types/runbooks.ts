@@ -1,12 +1,22 @@
 export interface Runbook {
   id: string;
   name: string;
-  source_type: 'file' | 'confluence';
+  source_type: 'file' | 'confluence' | 'ai_generated';
   created_at: string;
   updated_at: string;
   content_size_bytes: number;
   similarity_score?: number; // Only present in search results
 }
+
+export interface RunbookDraft {
+  id: string;
+  name: string;
+  created_at: string;
+  updated_at: string;
+  content: string;
+}
+
+export type RunbookDraftsResponse = RunbookDraft[];
 
 
 

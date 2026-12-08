@@ -29,6 +29,7 @@ from src.server.models.api.runbooks import (
     ConfluenceValidationRequest,
     ConfluenceValidationResponse,
     RunbookDetailResponse,
+    RunbookDraftListItem,
     RunbookListItem,
     RunbookListRequest,
     RunbookListResponse,
@@ -202,6 +203,7 @@ async def _perform_semantic_search(
             RunbookDBModel.updated_at,
             RunbookDBModel.embedding.cosine_distance(query_embedding_list).label('distance')
         ).where(
+            RunbookDBModel.is_draft.is_(False),
             RunbookDBModel.embedding.is_not(None)
         ).order_by(
             RunbookDBModel.embedding.cosine_distance(query_embedding_list)
@@ -224,7 +226,9 @@ async def _perform_semantic_search(
             ))
 
         # Get total count for pagination
-        count_query = select(func.count(RunbookDBModel.id))
+        count_query = select(func.count(RunbookDBModel.id)).where(
+            RunbookDBModel.is_draft.is_(False)
+        )
         count_result = await db.execute(count_query)
         total_items = count_result.scalar() or 0
 
@@ -251,8 +255,10 @@ async def _perform_database_query(
     """Perform database query with optional text search and return paginated results."""
     try:
         # Build base query
-        query = select(RunbookDBModel)
-        count_query = select(func.count(RunbookDBModel.id))
+        query = select(RunbookDBModel).where(RunbookDBModel.is_draft.is_(False))
+        count_query = select(func.count(RunbookDBModel.id)).where(
+            RunbookDBModel.is_draft.is_(False)
+        )
 
         # Apply search conditions if search string provided
         if request.search_string:
@@ -313,7 +319,10 @@ async def _check_duplicate_runbook(title: str, session: AsyncSession) -> Runbook
         Existing runbook if found, None otherwise
     """
     logger.info(f"Checking for existing runbook with name: {title}")
-    existing_query = select(RunbookDBModel).where(RunbookDBModel.title == title)
+    existing_query = select(RunbookDBModel).where(
+        RunbookDBModel.title == title,
+        RunbookDBModel.is_draft.is_(False),
+    )
     existing_result = await session.execute(existing_query)
     return existing_result.scalars().first()
 
@@ -377,6 +386,64 @@ async def list_runbooks(
         session: Database session from dependency
     """
     return await _process_runbook_request(request, session, current_user)
+
+
+@router.get("/drafts", response_model=list[RunbookDraftListItem])
+async def list_runbook_drafts(
+        current_user: str = Depends(get_current_user),
+        session: AsyncSession = Depends(get_db_session)
+) -> list[RunbookDraftListItem]:
+    """List generated runbook drafts that still need human review."""
+    result = await session.scalars(
+        select(RunbookDBModel)
+        .where(RunbookDBModel.is_draft.is_(True))
+        .order_by(RunbookDBModel.created_at.desc())
+    )
+    return [
+        RunbookDraftListItem(
+            id=str(runbook.id),
+            name=runbook.title,
+            created_at=runbook.created_at,
+            updated_at=runbook.updated_at,
+            content=runbook.content,
+        )
+        for runbook in result
+    ]
+
+
+@router.post("/{id}/approve", response_model=RunbookDetailResponse)
+async def approve_runbook_draft(
+        id: str,
+        current_user: str = Depends(get_current_user),
+        session: AsyncSession = Depends(get_db_session)
+) -> RunbookDetailResponse:
+    """Approve a reviewed draft and make it available in the runbook library."""
+    try:
+        runbook = await session.scalar(
+            select(RunbookDBModel).where(RunbookDBModel.id == int(id))
+        )
+    except ValueError:
+        raise HTTPException(status_code=404, detail=f"Runbook draft '{id}' not found")
+
+    if not runbook:
+        raise HTTPException(status_code=404, detail=f"Runbook draft '{id}' not found")
+    if not runbook.is_draft:
+        raise HTTPException(status_code=409, detail="Runbook is already approved")
+
+    runbook.embedding = await _generate_and_validate_embedding(
+        runbook.content, f"approved runbook {runbook.title}"
+    )
+    runbook.is_draft = False
+    await session.commit()
+    await session.refresh(runbook)
+
+    return RunbookDetailResponse(
+        id=str(runbook.id),
+        name=runbook.title,
+        created_at=runbook.created_at,
+        updated_at=runbook.updated_at,
+        content=runbook.content,
+    )
 
 
 @router.get("/{id}")

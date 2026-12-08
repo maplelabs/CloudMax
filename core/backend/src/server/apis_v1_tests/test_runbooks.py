@@ -21,6 +21,7 @@ from httpx import AsyncClient, ASGITransport
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.server.models.db.runbook import Runbook as RunbookDBModel
+from src.server.services.runbook_generation import create_runbook_draft
 from src.server.web import app
 
 pytestmark = pytest.mark.asyncio
@@ -118,6 +119,68 @@ async def test_list_runbooks_empty_results(client):
 
     assert data["runbooks"] == []
     assert data["pagination"]["total_items"] == 0
+
+
+async def test_generated_runbook_draft_requires_approval(client, db_session, mock_embedding_manager):
+    """Generated runbook drafts stay hidden until an operator approves them."""
+    unresolved = await create_runbook_draft(
+        db_session,
+        title="Unresolved alert",
+        root_cause_summary="Investigation Status: Unable to determine root cause.",
+        trigger_context="An alert fired.",
+        generated_from_type="alert",
+        generated_from_id=123,
+    )
+    assert unresolved is None
+    empty_root_cause = await create_runbook_draft(
+        db_session,
+        title="Empty RCA",
+        root_cause_summary="**Root Cause**:",
+        trigger_context="An alert fired.",
+        generated_from_type="alert",
+        generated_from_id=124,
+    )
+    assert empty_root_cause is None
+
+    draft = await create_runbook_draft(
+        db_session,
+        title="Database unavailable",
+        root_cause_summary="**Root Cause**: Database connection exhaustion.",
+        trigger_context="Alert: Database unavailable\nSeverity: P1",
+        generated_from_type="alert",
+        generated_from_id=456,
+    )
+    assert draft is not None
+    duplicate = await create_runbook_draft(
+        db_session,
+        title="Database unavailable",
+        root_cause_summary="**Root Cause**: Database connection exhaustion.",
+        trigger_context="An alert fired.",
+        generated_from_type="alert",
+        generated_from_id=456,
+    )
+    assert duplicate is None
+    await db_session.commit()
+
+    drafts_response = await client.get("/v1/runbooks/drafts")
+    assert drafts_response.status_code == 200
+    drafts = drafts_response.json()
+    assert len(drafts) == 1
+    assert drafts[0]["id"] == str(draft.id)
+    assert "Database connection exhaustion" in drafts[0]["content"]
+
+    library_response = await client.get("/v1/runbooks")
+    assert library_response.status_code == 200
+    assert library_response.json()["runbooks"] == []
+
+    approve_response = await client.post(f"/v1/runbooks/{draft.id}/approve")
+    assert approve_response.status_code == 200
+
+    drafts_response = await client.get("/v1/runbooks/drafts")
+    assert drafts_response.json() == []
+    library_response = await client.get("/v1/runbooks")
+    assert library_response.status_code == 200
+    assert [item["id"] for item in library_response.json()["runbooks"]] == [str(draft.id)]
 
 
 # Get runbook by ID tests

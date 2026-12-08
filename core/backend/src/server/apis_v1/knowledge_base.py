@@ -29,12 +29,16 @@ async def get_knowledge_base_info(
         print(f"DEBUG: Getting knowledge base info for user: {current_user}")
 
         # Get total count of runbooks
-        count_stmt = select(func.count(RunbookDBModel.id))
+        count_stmt = select(func.count(RunbookDBModel.id)).where(
+            RunbookDBModel.is_draft.is_(False)
+        )
         count_result = await session.execute(count_stmt)
         total_documents = count_result.scalar() or 0
 
         # Get total size of all runbook content in bytes
-        size_stmt = select(func.sum(RunbookDBModel.content_size_bytes))
+        size_stmt = select(func.sum(RunbookDBModel.content_size_bytes)).where(
+            RunbookDBModel.is_draft.is_(False)
+        )
         size_result = await session.execute(size_stmt)
         total_size_bytes = size_result.scalar() or 0
 

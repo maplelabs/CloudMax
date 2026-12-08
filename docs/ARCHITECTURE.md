@@ -218,6 +218,9 @@ Key behaviours:
 - **Triage.** `OrchestratorWorkflow` (LangGraph Supervisor) hands off to specialist agents:
   Kafka, Kubernetes, APM, Database, Diagnostic Tests and (optionally) Code Triage. A
   knowledge-base RAG tool searches runbooks stored with pgvector embeddings.
+- **Runbook automation.** A clear RCA creates an AI-generated runbook draft for either
+  an alert or an alert group. Drafts remain outside the runbook library and RAG search
+  until an operator reviews and approves them in the Runbooks page.
 - **Persistence of reasoning.** LangGraph checkpoints are stored in PostgreSQL
   (`checkpoint` database).
 - **Cost and rate control.** Token usage and USD cost are recorded per triage; an optional
@@ -248,6 +251,7 @@ erDiagram
     runbooks {
         text content
         vector embedding
+        boolean is_draft
         jsonb source_metadata
     }
     alerts {
