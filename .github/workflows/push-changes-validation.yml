@@ -1,0 +1,77 @@
+name: PR changes validation
+
+on:
+  workflow_dispatch
+
+jobs:
+  validate:
+    name: Validate Backend Changes
+    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: core/backend
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      
+      - name: python syntax validation 
+        run: |
+          python -m py_compile $(find src -name "*.py")
+
+      - name: Install Project Dependencies
+        run: |
+          pip install -r py_requirements.txt
+
+      - name: Lint checking code level issues - unused imports,bugs in code, code quality, 
+        run: |  
+            pip install ruff==0.17.6
+            ruff check src/
+#      - name: validation of unit test cases
+#        run: |
+#          pytest tests/
+          
+      - name: Dependency Vulnerability Scan
+        run: |
+          pip install pip-audit==2.10.1
+          pip-audit -r py_requirements.txt --desc
+      - name: GitLeaks Scan
+        uses: gitleaks/gitleaks-action@v2
+
+      - name: Docker Build
+        run: docker build -t cloudmax-backend:${{ github.run_number }} .
+      # - name: trivy install
+      #   run: |
+      #     sudo apt-get update
+      #     sudo apt-get install wget -y
+      #     wget https://github.com/aquasecurity/trivy/releases/latest/download/trivy_0.66.0_Linux-64bit.deb
+      #     sudo dpkg -i trivy_0.66.0_Linux-64bit.deb
+
+      # - name: Docker Image vulnerability scanning with Trivy
+      #   run: trivy image --severity HIGH,CRITICAL --exit-code 1 cloudmax-backend:${{ github.run_number }}
+      
+      - name: Run Trivy Scan
+        uses: aquasecurity/trivy-action@master
+        with:
+          image-ref: cloudmax-backend:${{ github.run_number }}
+          severity: HIGH,CRITICAL
+          exit-code: '1'
+      
+      
+      - name: Pipeline Summary
+        if: always()
+        run: |
+          echo "# Backend Validation Completed" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "- Syntax Validation Executed" >> $GITHUB_STEP_SUMMARY
+          echo "- Ruff Executed" >> $GITHUB_STEP_SUMMARY
+          echo "- Dependency Scan Executed" >> $GITHUB_STEP_SUMMARY
+          echo "- GitLeaks Executed" >> $GITHUB_STEP_SUMMARY
+          echo "- Docker Build Executed" >> $GITHUB_STEP_SUMMARY
+          echo "- Trivy Executed" >> $GITHUB_STEP_SUMMARY
+
