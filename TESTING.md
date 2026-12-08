@@ -21,9 +21,17 @@ suites stay fast, deterministic, and self-contained.
   pytest
   ```
 
-- **Classification:** Unit tests. `pytest` discovers and runs 694 tests
-  (693 passed, 1 pre-existing skip for an unavailable Confluence mock server)
-  with zero collection errors.
+- **Classification:** Unit tests. `pytest` discovers and runs 694 tests with
+  zero collection errors: 303 new tests added by this PR (303 passed), plus
+  391 pre-existing tests (364 passed, 26 failed, 1 pre-existing skip for an
+  unavailable Confluence mock server).
+- **Known pre-existing failures (not introduced by this PR):** 26 tests across
+  5 files that existed before this PR fail on `main` today — tracked in
+  issues #94 (`test_webhooks.py`, 18 tests), #95 (`test_config.py`, 3 tests),
+  #96 (`test_runbooks.py`, 3 tests), #97 (`test_stats_duplicate_fix.py`,
+  1 test), #98 (`test_alert_grouping_service.py`, 1 test). These are
+  unrelated to the UT-01 scope and should be fixed separately before the
+  backend suite is wired into CI.
 - **Dependency note:** `conftest.py` starts a PostgreSQL container via
   `testcontainers` for each test session, so Docker must be running locally.
   No other live service is required.
