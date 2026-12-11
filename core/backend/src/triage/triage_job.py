@@ -27,6 +27,7 @@ from src.server.models.db import (
     RunbookDBModel,
     TriageDBModel,
 )
+from src.server.services.runbook_generation import create_runbook_draft
 from src.server.utilities import get_queue
 from src.server.utilities.config import is_chaos_system_enabled
 from src.server.utilities.llm_manager import get_primary_llm_price
@@ -108,7 +109,9 @@ async def get_repository_from_runbooks(session) -> str | None:
     field in its content is used. This matches the demo setup where runbooks
     include a single repository frontmatter field.
     """
-    result = await session.execute(select(RunbookDBModel.content))
+    result = await session.execute(
+        select(RunbookDBModel.content).where(RunbookDBModel.is_draft.is_(False))
+    )
     for (content,) in result.all():
         repo = _extract_repository_from_runbook_content(content or "")
         if repo:
@@ -335,6 +338,40 @@ async def run_triage_analysis(alert_id: int, triage_id: str):
             else:
                 logger.info(f"alert_id={alert_id} -> Chaos system enabled, will not enqueue evaluation job")
                 await session.commit()
+
+            if final_analysis_content:
+                try:
+                    async with async_db_session() as draft_session:
+                        alert_for_draft = await draft_session.get(AlertDBModel, alert_id)
+                        if not alert_for_draft:
+                            raise ValueError(f"Alert {alert_id} not found while creating runbook draft")
+
+                        alert_payload = alert_for_draft.payload or {}
+                        annotations = alert_payload.get("annotations", {})
+                        labels = alert_payload.get("labels", {})
+                        trigger_context = (
+                            f"Alert: {alert_for_draft.alert_name or labels.get('alertname', 'Unknown')}\n"
+                            f"Severity: {alert_for_draft.severity or labels.get('severity', 'Unknown')}\n"
+                            f"Description: {annotations.get('description', 'Not provided.')}"
+                        )
+                        draft = await create_runbook_draft(
+                            draft_session,
+                            title=alert_for_draft.alert_name or labels.get("alertname", f"Alert {alert_id}"),
+                            root_cause_summary=final_analysis_content,
+                            trigger_context=trigger_context,
+                            generated_from_type="alert",
+                            generated_from_id=alert_id,
+                        )
+                        if draft:
+                            await draft_session.commit()
+                            logger.info(
+                                f"Created runbook draft {draft.id} from alert {alert_id}, "
+                                f"triage {triage_id}"
+                            )
+                except Exception:
+                    logger.exception(
+                        f"Failed to create runbook draft from alert {alert_id}, triage {triage_id}"
+                    )
 
         except Exception:
 

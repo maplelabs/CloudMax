@@ -28,23 +28,38 @@ import {
   Trash2,
   FileText,
   AlertCircle,
+  AlertTriangle,
   Loader2,
-  Plus
+  Plus,
+  Check,
+  FilePenLine,
+  GitMerge,
 } from "lucide-react";
 import { cn } from "../ui/utils";
-import { useRunbooks, useDeleteRunbook, useBulkDeleteRunbooks, formatFileSize } from "../../hooks/useRunbooks";
+import {
+  useRunbooks,
+  useDeleteRunbook,
+  useBulkDeleteRunbooks,
+  useRunbookDrafts,
+  useApproveRunbookDraft,
+  useCheckDuplicateRunbook,
+  useMergeRunbookDraft,
+  formatFileSize
+} from "../../hooks/useRunbooks";
 import { useDebounce } from "../../hooks/useDebounce";
 import { useConfig } from "../../hooks/useConfig";
 import { SearchInput } from "../runbooks/SearchInput";
-import { Runbook } from "../../types/runbooks";
+import { Runbook, RunbookDraft, SimilarRunbookMatch } from "../../types/runbooks";
 import { toast } from "sonner";
-import { AddRunbooksDialog } from "../dialogs/AddRunbooksDialog";
+import { AddRunbooksDialog, AddRunbooksTab } from "../dialogs/AddRunbooksDialog";
+import { DuplicateRunbookDialog } from "../dialogs/DuplicateRunbookDialog";
+import { Badge } from "../ui/badge";
 
 // Legacy interface for compatibility with existing components
 export interface LegacyRunbook {
   id: string;
   title: string;
-  source: 'file' | 'confluence';
+  source: 'file' | 'confluence' | 'ai_generated';
   lastUpdated: string;
   size?: number;
   content: string;
@@ -65,6 +80,12 @@ export function Runbooks({ onViewRunbook }: RunbooksProps) {
 
   // Unified Add Runbooks dialog state
   const [isAddRunbooksDialogOpen, setIsAddRunbooksDialogOpen] = useState(false);
+  const [addDialogDefaultTab, setAddDialogDefaultTab] = useState<AddRunbooksTab>('upload');
+
+  // Smart duplicate review state for drafts
+  const [duplicateReviewDraft, setDuplicateReviewDraft] = useState<RunbookDraft | null>(null);
+  const [duplicateReviewMatches, setDuplicateReviewMatches] = useState<SimilarRunbookMatch[]>([]);
+  const [isDraftDuplicateDialogOpen, setIsDraftDuplicateDialogOpen] = useState(false);
 
   // Bulk delete state
   const [selectedRunbookIds, setSelectedRunbookIds] = useState<Set<string>>(new Set());
@@ -79,6 +100,16 @@ export function Runbooks({ onViewRunbook }: RunbooksProps) {
 
   // Use React Query hooks
   const deleteRunbookMutation = useDeleteRunbook();
+  const approveDraftMutation = useApproveRunbookDraft();
+  const checkDuplicateMutation = useCheckDuplicateRunbook();
+  const mergeDraftMutation = useMergeRunbookDraft();
+  const {
+    data: runbookDrafts = [],
+    isLoading: draftsLoading,
+    isError: draftsError,
+    refetch: refetchDrafts
+  } = useRunbookDrafts();
+  const [approvingDraftId, setApprovingDraftId] = useState<string | null>(null);
 
   // Use React Query hook to fetch runbooks with search
   const {
@@ -131,7 +162,8 @@ export function Runbooks({ onViewRunbook }: RunbooksProps) {
     // Return source type as-is with proper capitalization
     const sourceMap: Record<string, string> = {
       'file': 'File',
-      'confluence': 'Confluence'
+      'confluence': 'Confluence',
+      'ai_generated': 'AI-generated'
     };
     return sourceMap[source] || source;
   };
@@ -207,7 +239,6 @@ export function Runbooks({ onViewRunbook }: RunbooksProps) {
     try {
       await deleteRunbookMutation.mutateAsync(runbook.id);
       toast.success(`Runbook "${runbook.title}" deleted successfully`);
-      setRunbookToDelete(null);
       setDeleteConfirmationText("");
     } catch (error) {
       console.error('Failed to delete runbook:', error);
@@ -215,6 +246,86 @@ export function Runbooks({ onViewRunbook }: RunbooksProps) {
     } finally {
       setDeletingRunbookId(null);
     }
+  };
+
+  const approveDraftDirectly = async (draftId: string, title: string) => {
+    setApprovingDraftId(draftId);
+    try {
+      await approveDraftMutation.mutateAsync(draftId);
+      toast.success(`Runbook "${title}" approved and added to the library`);
+    } catch (error) {
+      console.error('Failed to approve runbook draft:', error);
+      toast.error(`Failed to approve "${title}". Please try again.`);
+    } finally {
+      setApprovingDraftId(null);
+    }
+  };
+
+  const handleApproveDraft = async (draft: RunbookDraft) => {
+    setApprovingDraftId(draft.id);
+    try {
+      // Smart duplicate check before adding draft as a brand-new runbook
+      const checkResult = await checkDuplicateMutation.mutateAsync({
+        title: draft.name,
+        content: draft.content,
+        exclude_runbook_id: draft.id,
+        include_drafts: true,
+        use_semantic: false,
+      });
+
+      if (checkResult.has_duplicates && checkResult.matches.length > 0) {
+        setDuplicateReviewDraft(draft);
+        setDuplicateReviewMatches(checkResult.matches);
+        setIsDraftDuplicateDialogOpen(true);
+        setApprovingDraftId(null);
+        return;
+      }
+
+      await approveDraftDirectly(draft.id, draft.name);
+    } catch (error) {
+      console.error('Failed to check duplicates before approval:', error);
+      await approveDraftDirectly(draft.id, draft.name);
+    }
+  };
+
+  const handleOpenDuplicateSuggestionForDraft = (draft: RunbookDraft) => {
+    if (!draft.suggested_matches || draft.suggested_matches.length === 0) return;
+    setDuplicateReviewDraft(draft);
+    setDuplicateReviewMatches(draft.suggested_matches);
+    setIsDraftDuplicateDialogOpen(true);
+  };
+
+  const handleMergeDraftIntoExisting = async (
+    target: SimilarRunbookMatch,
+    mode: 'append' | 'replace'
+  ) => {
+    if (!duplicateReviewDraft) return;
+    try {
+      await mergeDraftMutation.mutateAsync({
+        draft_id: duplicateReviewDraft.id,
+        target_runbook_id: target.id,
+        mode,
+        content: duplicateReviewDraft.content,
+      });
+      toast.success(
+        `Updated existing ${target.is_draft ? 'draft' : 'runbook'} "${target.name}" instead of creating a duplicate`
+      );
+      setIsDraftDuplicateDialogOpen(false);
+      setDuplicateReviewDraft(null);
+      setDuplicateReviewMatches([]);
+    } catch (error) {
+      console.error('Failed to merge draft into existing runbook:', error);
+      toast.error(`Failed to update "${target.name}". Please try again.`);
+    }
+  };
+
+  const handleApproveDraftAnyway = async () => {
+    if (!duplicateReviewDraft) return;
+    const draft = duplicateReviewDraft;
+    setIsDraftDuplicateDialogOpen(false);
+    setDuplicateReviewDraft(null);
+    setDuplicateReviewMatches([]);
+    await approveDraftDirectly(draft.id, draft.name);
   };
 
   return (
@@ -280,8 +391,23 @@ export function Runbooks({ onViewRunbook }: RunbooksProps) {
           )}
 
           <Button
+            variant="outline"
+            className="gap-2"
+            onClick={() => {
+              setAddDialogDefaultTab('draft');
+              setIsAddRunbooksDialogOpen(true);
+            }}
+          >
+            <FilePenLine className="h-4 w-4" />
+            New Draft
+          </Button>
+
+          <Button
             className="gap-2 text-white active-range-bg"
-            onClick={() => setIsAddRunbooksDialogOpen(true)}
+            onClick={() => {
+              setAddDialogDefaultTab('upload');
+              setIsAddRunbooksDialogOpen(true);
+            }}
           >
             <Plus className="h-4 w-4" />
             Add Runbooks
@@ -294,7 +420,135 @@ export function Runbooks({ onViewRunbook }: RunbooksProps) {
         open={isAddRunbooksDialogOpen}
         onOpenChange={setIsAddRunbooksDialogOpen}
         confluenceConfigured={confluenceConfigured}
+        defaultTab={addDialogDefaultTab}
       />
+
+      {/* Smart Duplicate Review Dialog for Drafts */}
+      {duplicateReviewDraft && (
+        <DuplicateRunbookDialog
+          open={isDraftDuplicateDialogOpen}
+          onOpenChange={setIsDraftDuplicateDialogOpen}
+          draftTitle={duplicateReviewDraft.name}
+          draftContent={duplicateReviewDraft.content}
+          matches={duplicateReviewMatches}
+          isUpdating={mergeDraftMutation.isPending}
+          isCreating={approvingDraftId === duplicateReviewDraft.id}
+          createLabel="Approve as New Runbook Anyway"
+          onUpdateExisting={handleMergeDraftIntoExisting}
+          onCreateNewAnyway={handleApproveDraftAnyway}
+        />
+      )}
+
+      {(draftsLoading || draftsError || runbookDrafts.length > 0) && (
+        <Card className="p-5 space-y-4">
+          <div className="flex items-center justify-between">
+            <div>
+              <h2 className="text-lg font-semibold">Drafts awaiting review</h2>
+              <p className="text-sm text-muted-foreground">
+                Draft runbooks stay out of the runbook library and alert triage until approved or merged into an existing runbook.
+              </p>
+            </div>
+            {!draftsLoading && !draftsError && (
+              <span className="text-sm text-muted-foreground">{runbookDrafts.length} pending</span>
+            )}
+          </div>
+
+          {draftsLoading ? (
+            <div className="flex items-center gap-2 text-sm text-muted-foreground">
+              <Loader2 className="h-4 w-4 animate-spin" />
+              Loading drafts...
+            </div>
+          ) : draftsError ? (
+            <div className="flex items-center gap-3 text-sm text-danger">
+              <AlertCircle className="h-4 w-4" />
+              Unable to load generated drafts.
+              <Button variant="outline" size="sm" onClick={() => refetchDrafts()}>
+                Try again
+              </Button>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {runbookDrafts.map((draft) => {
+                const topMatch = draft.suggested_matches?.[0];
+                return (
+                  <details key={draft.id} className="rounded-md border border-border p-4" open={Boolean(topMatch)}>
+                    <summary className="cursor-pointer font-medium flex flex-wrap items-center justify-between gap-2 list-none">
+                      <span className="flex items-center gap-2">
+                        <FileText className="h-4 w-4 text-muted-foreground" />
+                        <span>{draft.name}</span>
+                      </span>
+                      {topMatch && (
+                        <Badge
+                          variant="secondary"
+                          className="bg-amber-100 text-amber-900 border border-amber-200 gap-1"
+                        >
+                          <AlertTriangle className="h-3 w-3" />
+                          Similar to "{topMatch.name}" ({Math.round(topMatch.similarity_score * 100)}%)
+                        </Badge>
+                      )}
+                    </summary>
+
+                    {topMatch && (
+                      <div className="mt-3 rounded-md border border-amber-300 bg-amber-50 p-3 flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex items-start gap-2 text-sm">
+                          <AlertTriangle className="h-4 w-4 text-amber-700 mt-0.5 flex-shrink-0" />
+                          <div>
+                            <p className="font-medium text-amber-950">
+                              Similar {topMatch.is_draft ? 'draft' : 'runbook'} already exists: "{topMatch.name}" ({Math.round(topMatch.similarity_score * 100)}% match)
+                            </p>
+                            <p className="text-xs text-amber-800">
+                              {topMatch.matched_reasons.join(' • ')} — Consider updating the existing {topMatch.is_draft ? 'draft' : 'runbook'} instead of creating a new one.
+                            </p>
+                          </div>
+                        </div>
+                        <Button
+                          size="sm"
+                          className="gap-1.5 active-range-bg text-white flex-shrink-0"
+                          onClick={() => handleOpenDuplicateSuggestionForDraft(draft)}
+                        >
+                          <GitMerge className="h-4 w-4" />
+                          {topMatch.is_draft ? 'Update Existing Draft' : 'Update Existing Runbook'}
+                        </Button>
+                      </div>
+                    )}
+
+                    <pre className="mt-3 max-h-80 overflow-auto whitespace-pre-wrap rounded bg-muted p-4 text-sm">
+                      {draft.content}
+                    </pre>
+                    <div className="mt-3 flex justify-end gap-2">
+                      <Button
+                        variant="outline"
+                        onClick={() => onViewRunbook({
+                          id: draft.id,
+                          title: draft.name,
+                          source: 'ai_generated',
+                          lastUpdated: draft.updated_at,
+                          size: new Blob([draft.content]).size,
+                          content: draft.content,
+                        })}
+                      >
+                        Review and edit
+                      </Button>
+                      <Button
+                        className="gap-2"
+                        disabled={approvingDraftId === draft.id}
+                        onClick={() => handleApproveDraft(draft)}
+                      >
+                        {approvingDraftId === draft.id ? (
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                        ) : (
+                          <Check className="h-4 w-4" />
+                        )}
+                        Approve and add to library
+                      </Button>
+                    </div>
+                  </details>
+                );
+              })}
+            </div>
+          )}
+        </Card>
+      )}
 
       {/* Search and Filter Bar */}
       <div className="py-4">
@@ -366,8 +620,13 @@ export function Runbooks({ onViewRunbook }: RunbooksProps) {
                     {/* Checkbox column */}
                     <TableHead className="w-12 px-4">
                       <Checkbox
-                        checked={selectedRunbookIds.size > 0 && selectedRunbookIds.size === paginatedRunbooks.length}
-                        indeterminate={selectedRunbookIds.size > 0 && selectedRunbookIds.size < paginatedRunbooks.length}
+                        checked={
+                          selectedRunbookIds.size === 0
+                            ? false
+                            : selectedRunbookIds.size === paginatedRunbooks.length
+                              ? true
+                              : "indeterminate"
+                        }
                         onCheckedChange={toggleSelectAll}
                         aria-label="Select all runbooks"
                       />

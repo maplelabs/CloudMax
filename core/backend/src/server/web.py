@@ -8,8 +8,10 @@ from contextlib import asynccontextmanager
 
 import uvicorn
 from dotenv import load_dotenv
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from src.server.apis_v1.alerts import router as v1_alerts_router
 from src.server.apis_v1.alert_groups import router as v1_alert_groups_router
@@ -31,6 +33,29 @@ logging.basicConfig(
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _sanitize_error_detail(detail):
+    """
+    Return a safe client-facing error message for an HTTPException's `detail`.
+
+    This only guards against *structured* detail payloads (dict/list), which
+    can accidentally carry internal objects (e.g. raw validation error
+    structures, exception args) that were never meant to reach the client.
+
+    Plain string details are intentionally passed through unchanged: raising
+    `HTTPException(status_code=400, detail="...")` across the codebase is how
+    every endpoint already communicates specific, non-sensitive validation
+    errors to the frontend (e.g. "Email already registered", "At least one
+    file must be provided", "Runbook with ID '{id}' not found"). An
+    allowlist-based keyword filter here would silently replace all of those
+    with a generic "Request failed", breaking both the UI's error messages
+    and any tests asserting on them. Genuine internal-detail leakage (stack
+    traces, DB errors, etc.) is handled separately below for status >= 500.
+    """
+    if isinstance(detail, (dict, list)):
+        return "Request failed"
+    return detail if isinstance(detail, str) else "Request failed"
 
 
 @asynccontextmanager
@@ -109,14 +134,56 @@ app = FastAPI(
     redoc_url="/redoc",
 )
 
+# CORS origins are environment-driven so each deployment (local dev, demo VM,
+# or a production domain) can declare exactly which origins it trusts, instead
+# of hardcoding a single domain or falling back to a wildcard "*".
+#
+# CORS_ALLOWED_ORIGINS: comma-separated exact-match origin list.
+# CORS_ALLOWED_ORIGIN_REGEX: optional regex for origins that vary per deploy
+#   (e.g. demo VMs reachable by IP, or a wildcard subdomain pattern). Leave
+#   unset to disable regex matching entirely.
+cors_allowed_origins = os.getenv(
+    "CORS_ALLOWED_ORIGINS",
+    "https://cloudmax.xoriant.com,https://localhost,https://localhost:3101,http://localhost:3000,http://localhost:5173,http://127.0.0.1:3000,http://127.0.0.1:5173",
+).split(",")
+
+cors_allowed_origin_regex = os.getenv(
+    "CORS_ALLOWED_ORIGIN_REGEX",
+    r"https://.*\.xoriant\.com",
+) or None
+
 # Add CORS middleware
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # Configure appropriately for production
+    allow_origins=[origin.strip() for origin in cors_allowed_origins if origin.strip()],
+    allow_origin_regex=cors_allowed_origin_regex,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-Requested-With"],
 )
+
+
+@app.exception_handler(RequestValidationError)
+async def request_validation_exception_handler(request: Request, exc: RequestValidationError):
+    logger.warning(f"[REQUEST-VALIDATION] Invalid request payload | path={request.url.path} | detail={exc.errors()}")
+    return JSONResponse(status_code=422, content={"detail": "Invalid request payload"})
+
+
+@app.exception_handler(HTTPException)
+async def http_exception_handler(request: Request, exc: HTTPException):
+    if exc.status_code >= 500:
+        # Only 5xx responses risk leaking internal details (stack traces, DB
+        # errors, etc.), so only these get replaced with a generic message.
+        logger.exception(f"[HTTP-ERROR] Server error | path={request.url.path}")
+        return JSONResponse(status_code=500, content={"detail": "Internal server error"})
+    safe_detail = _sanitize_error_detail(exc.detail)
+    return JSONResponse(status_code=exc.status_code, content={"detail": safe_detail})
+
+
+@app.exception_handler(Exception)
+async def internal_exception_handler(request: Request, exc: Exception):
+    logger.exception(f"[UNHANDLED-ERROR] Unexpected server error | path={request.url.path}")
+    return JSONResponse(status_code=500, content={"detail": "Internal server error"})
 
 
 @app.get("/")

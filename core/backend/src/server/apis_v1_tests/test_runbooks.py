@@ -21,6 +21,7 @@ from httpx import AsyncClient, ASGITransport
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.server.models.db.runbook import Runbook as RunbookDBModel
+from src.server.services.runbook_generation import create_runbook_draft
 from src.server.web import app
 
 pytestmark = pytest.mark.asyncio
@@ -118,6 +119,68 @@ async def test_list_runbooks_empty_results(client):
 
     assert data["runbooks"] == []
     assert data["pagination"]["total_items"] == 0
+
+
+async def test_generated_runbook_draft_requires_approval(client, db_session, mock_embedding_manager):
+    """Generated runbook drafts stay hidden until an operator approves them."""
+    unresolved = await create_runbook_draft(
+        db_session,
+        title="Unresolved alert",
+        root_cause_summary="Investigation Status: Unable to determine root cause.",
+        trigger_context="An alert fired.",
+        generated_from_type="alert",
+        generated_from_id=123,
+    )
+    assert unresolved is None
+    empty_root_cause = await create_runbook_draft(
+        db_session,
+        title="Empty RCA",
+        root_cause_summary="**Root Cause**:",
+        trigger_context="An alert fired.",
+        generated_from_type="alert",
+        generated_from_id=124,
+    )
+    assert empty_root_cause is None
+
+    draft = await create_runbook_draft(
+        db_session,
+        title="Database unavailable",
+        root_cause_summary="**Root Cause**: Database connection exhaustion.",
+        trigger_context="Alert: Database unavailable\nSeverity: P1",
+        generated_from_type="alert",
+        generated_from_id=456,
+    )
+    assert draft is not None
+    duplicate = await create_runbook_draft(
+        db_session,
+        title="Database unavailable",
+        root_cause_summary="**Root Cause**: Database connection exhaustion.",
+        trigger_context="An alert fired.",
+        generated_from_type="alert",
+        generated_from_id=456,
+    )
+    assert duplicate is None
+    await db_session.commit()
+
+    drafts_response = await client.get("/v1/runbooks/drafts")
+    assert drafts_response.status_code == 200
+    drafts = drafts_response.json()
+    assert len(drafts) == 1
+    assert drafts[0]["id"] == str(draft.id)
+    assert "Database connection exhaustion" in drafts[0]["content"]
+
+    library_response = await client.get("/v1/runbooks")
+    assert library_response.status_code == 200
+    assert library_response.json()["runbooks"] == []
+
+    approve_response = await client.post(f"/v1/runbooks/{draft.id}/approve")
+    assert approve_response.status_code == 200
+
+    drafts_response = await client.get("/v1/runbooks/drafts")
+    assert drafts_response.json() == []
+    library_response = await client.get("/v1/runbooks")
+    assert library_response.status_code == 200
+    assert [item["id"] for item in library_response.json()["runbooks"]] == [str(draft.id)]
 
 
 # Get runbook by ID tests
@@ -1459,3 +1522,163 @@ async def test_bulk_delete_requires_authentication(client):
     )
 
     assert response.status_code == 401
+
+
+# Smart Duplicate Detection tests
+
+async def test_check_duplicate_runbook_zero_llm_by_default(client, db_session):
+    """Duplicate check detects published and draft matches without calling embedding/LLM APIs."""
+    published = RunbookDBModel(
+        title="DLQ Alert Triage Runbook",
+        content="# DLQ Alert Triage\nInspect dead-letter queue spikes on Kafka booking topics and consumer lag.",
+        content_size_bytes=94,
+        source_type="file",
+        is_draft=False,
+        embedding=None,
+    )
+    pending_draft = RunbookDBModel(
+        title="Redis Cache Eviction Surge - Response Runbook",
+        content="# Redis Cache Eviction\nInspect INFO memory, maxmemory-policy, and redis-cli --bigkeys on session-cache.",
+        content_size_bytes=105,
+        source_type="ai_generated",
+        is_draft=True,
+        embedding=None,
+    )
+    db_session.add_all([published, pending_draft])
+    await db_session.commit()
+    await db_session.refresh(published)
+    await db_session.refresh(pending_draft)
+
+    with patch("src.server.apis_v1.runbooks._generate_embedding", new_callable=AsyncMock) as mock_embed:
+        # 1. Match against existing pending draft (draft-vs-draft)
+        draft_res = await client.post(
+            "/v1/runbooks/check-duplicate",
+            json={
+                "title": "Redis Cache Eviction Mitigation",
+                "content": "Inspect INFO memory and maxmemory-policy on session-cache cluster with redis-cli --bigkeys.",
+            },
+        )
+        assert draft_res.status_code == 200
+        draft_data = draft_res.json()
+        assert draft_data["has_duplicates"] is True
+        assert draft_data["matches"][0]["id"] == str(pending_draft.id)
+        assert draft_data["matches"][0]["is_draft"] is True
+
+        # 2. Match against existing published runbook
+        pub_res = await client.post(
+            "/v1/runbooks/check-duplicate",
+            json={
+                "title": "Kafka Booking DLQ Spike Triage",
+                "content": "Investigate dead-letter queue spikes on Kafka booking topics and consumer lag.",
+            },
+        )
+        assert pub_res.status_code == 200
+        pub_data = pub_res.json()
+        assert pub_data["has_duplicates"] is True
+        assert pub_data["matches"][0]["id"] == str(published.id)
+        assert pub_data["matches"][0]["is_draft"] is False
+
+        # 3. Unrelated topic returns no duplicates
+        unique_res = await client.post(
+            "/v1/runbooks/check-duplicate",
+            json={
+                "title": "TLS Certificate Expiry Rotation",
+                "content": "Renew expired X.509 certificates on ingress load balancer via cert-manager.",
+            },
+        )
+        assert unique_res.status_code == 200
+        assert unique_res.json()["has_duplicates"] is False
+        assert unique_res.json()["matches"] == []
+
+        # Default mode must NEVER invoke external embedding/LLM APIs
+        mock_embed.assert_not_called()
+
+
+async def test_create_draft_duplicate_guard_and_batched_draft_listing(client, db_session):
+    """POST /drafts returns 409 on duplicate, allows force_create, and hydrates matches in GET /drafts."""
+    existing = RunbookDBModel(
+        title="PostgreSQL Connection Pool Exhaustion",
+        content="# PostgreSQL Pool\nInspect pg_stat_activity and PgBouncer pool limits on bookings database.",
+        content_size_bytes=92,
+        source_type="file",
+        is_draft=False,
+        embedding=None,
+    )
+    db_session.add(existing)
+    await db_session.commit()
+    await db_session.refresh(existing)
+
+    payload = {
+        "title": "PostgreSQL Connection Pool Exhaustion Mitigation",
+        "content": "Inspect pg_stat_activity for idle transactions and verify PgBouncer pool limits on bookings db.",
+    }
+
+    with patch("src.server.apis_v1.runbooks._generate_embedding", new_callable=AsyncMock) as mock_embed:
+        conflict_res = await client.post("/v1/runbooks/drafts", json=payload)
+        assert conflict_res.status_code == 409
+        detail = conflict_res.json()["detail"]
+        assert detail["duplicate_check"]["has_duplicates"] is True
+        assert detail["duplicate_check"]["matches"][0]["id"] == str(existing.id)
+
+        forced_res = await client.post(
+            "/v1/runbooks/drafts",
+            json={**payload, "force_create": True},
+        )
+        assert forced_res.status_code == 201
+        created_draft = forced_res.json()
+        assert created_draft["suggested_matches"][0]["id"] == str(existing.id)
+
+        # GET /drafts hydrates stored match hints via batched lookup without LLM calls
+        list_res = await client.get("/v1/runbooks/drafts")
+        assert list_res.status_code == 200
+        drafts = list_res.json()
+        assert len(drafts) == 1
+        assert drafts[0]["suggested_matches"][0]["id"] == str(existing.id)
+
+        mock_embed.assert_not_called()
+
+
+async def test_merge_draft_into_existing_draft_skips_embedding(client, db_session):
+    """Merging into an existing draft updates it in place and skips unnecessary embedding generation."""
+    target_draft = RunbookDBModel(
+        title="Redis Cache Eviction Surge - Response Runbook",
+        content="# Redis Cache Eviction\nInitial steps.",
+        content_size_bytes=40,
+        source_type="ai_generated",
+        is_draft=True,
+        embedding=None,
+    )
+    source_draft = RunbookDBModel(
+        title="Redis Cache Eviction Extra Notes",
+        content="## Extra Notes\nCheck client TTL settings.",
+        content_size_bytes=44,
+        source_type="file",
+        is_draft=True,
+        embedding=None,
+    )
+    db_session.add_all([target_draft, source_draft])
+    await db_session.commit()
+    await db_session.refresh(target_draft)
+    await db_session.refresh(source_draft)
+
+    with patch("src.server.apis_v1.runbooks._generate_embedding", new_callable=AsyncMock) as mock_embed:
+        merge_res = await client.post(
+            f"/v1/runbooks/{source_draft.id}/merge",
+            json={
+                "target_runbook_id": str(target_draft.id),
+                "mode": "append",
+                "content": source_draft.content,
+            },
+        )
+        assert merge_res.status_code == 200
+        merged = merge_res.json()
+        assert merged["id"] == str(target_draft.id)
+        assert "Initial steps." in merged["content"]
+        assert "Check client TTL settings." in merged["content"]
+        mock_embed.assert_not_called()
+
+    # Source draft should be removed, leaving only the merged target draft
+    list_res = await client.get("/v1/runbooks/drafts")
+    assert list_res.status_code == 200
+    assert [d["id"] for d in list_res.json()] == [str(target_draft.id)]
+

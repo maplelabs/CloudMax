@@ -4,6 +4,11 @@ set -e
 echo "Starting frontend container..."
 echo "Backend URL: ${BACKEND_URL}"
 
+# Optional, deployment-specific additions to the Content-Security-Policy
+# connect-src directive (e.g. a demo VM's IP/hostname). Left empty by
+# default so envsubst produces a harmless trailing space, not a broken CSP.
+export CSP_CONNECT_SRC_EXTRA="${CSP_CONNECT_SRC_EXTRA:-}"
+
 # Validate files exist
 if [ ! -f /etc/nginx/nginx.conf.template ]; then
   echo "ERROR: nginx.conf.template not found"
@@ -25,7 +30,7 @@ fi
 
 # Substitute environment variables
 NGINX_CONFIG=/tmp/nginx.conf
-envsubst "\$BACKEND_URL" < /etc/nginx/nginx.conf.template > "$NGINX_CONFIG"
+envsubst '${BACKEND_URL} ${CSP_CONNECT_SRC_EXTRA}' < /etc/nginx/nginx.conf.template > "$NGINX_CONFIG"
 
 # Validate and start nginx
 nginx -t -c "$NGINX_CONFIG"

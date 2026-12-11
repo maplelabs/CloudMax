@@ -27,7 +27,7 @@
 services:
   # One-time DB migration, runs and exits before backend/triager/etc. start.
   migrate:
-    image: ${ACR_REGISTRY}/${IMAGE_NAMESPACE:-cloudmax}/backend:${IMAGE_TAG:-verified}
+    image: ${IMAGE_REGISTRY}/${IMAGE_NAMESPACE:-cloudmax}/backend:${IMAGE_TAG:-verified}
     container_name: cloudmax-migrate
     environment:
       MODE: migrate
@@ -46,7 +46,7 @@ services:
     restart: "no"
 
   backend:
-    image: ${ACR_REGISTRY}/${IMAGE_NAMESPACE:-cloudmax}/backend:${IMAGE_TAG:-verified}
+    image: ${IMAGE_REGISTRY}/${IMAGE_NAMESPACE:-cloudmax}/backend:${IMAGE_TAG:-verified}
     container_name: cloudmax-backend
     environment:
       CONFIG_DB: "true"
@@ -85,7 +85,7 @@ services:
   # triager/job-scheduler containers running at all (only backend
   # MODE=server and the one-shot migrate).
   grouper:
-    image: ${ACR_REGISTRY}/${IMAGE_NAMESPACE:-cloudmax}/backend:${IMAGE_TAG:-verified}
+    image: ${IMAGE_REGISTRY}/${IMAGE_NAMESPACE:-cloudmax}/backend:${IMAGE_TAG:-verified}
     container_name: cloudmax-grouper
     environment:
       MODE: grouper
@@ -114,7 +114,7 @@ services:
   # core/backend/entrypoint.sh's job-scheduler case. Without this, grouper
   # above has workers ready but nothing ever enqueues a job for them to run.
   job-scheduler:
-    image: ${ACR_REGISTRY}/${IMAGE_NAMESPACE:-cloudmax}/backend:${IMAGE_TAG:-verified}
+    image: ${IMAGE_REGISTRY}/${IMAGE_NAMESPACE:-cloudmax}/backend:${IMAGE_TAG:-verified}
     container_name: cloudmax-job-scheduler
     environment:
       MODE: job-scheduler
@@ -148,7 +148,7 @@ services:
   # QUEUED indefinitely because nothing was listening on
   # high_priority_triages.
   triager:
-    image: ${ACR_REGISTRY}/${IMAGE_NAMESPACE:-cloudmax}/backend:${IMAGE_TAG:-verified}
+    image: ${IMAGE_REGISTRY}/${IMAGE_NAMESPACE:-cloudmax}/backend:${IMAGE_TAG:-verified}
     container_name: cloudmax-triager
     environment:
       MODE: triager
@@ -181,7 +181,7 @@ services:
   # records stayed in status QUEUED indefinitely after triage completed
   # successfully, since nothing was listening on triages_to_evaluate.
   evaluator:
-    image: ${ACR_REGISTRY}/${IMAGE_NAMESPACE:-cloudmax}/backend:${IMAGE_TAG:-verified}
+    image: ${IMAGE_REGISTRY}/${IMAGE_NAMESPACE:-cloudmax}/backend:${IMAGE_TAG:-verified}
     container_name: cloudmax-evaluator
     environment:
       MODE: evaluator
@@ -205,7 +205,7 @@ services:
     restart: unless-stopped
 
   frontend:
-    image: ${ACR_REGISTRY}/${IMAGE_NAMESPACE:-cloudmax}/frontend:${IMAGE_TAG:-verified}
+    image: ${IMAGE_REGISTRY}/${IMAGE_NAMESPACE:-cloudmax}/frontend:${IMAGE_TAG:-verified}
     container_name: cloudmax-frontend
     ports:
       - "443:443"
@@ -241,7 +241,7 @@ services:
     restart: unless-stopped
 
   mcp-server:
-    image: ${ACR_REGISTRY}/${IMAGE_NAMESPACE:-cloudmax}/diagnostic-mcp-server:${IMAGE_TAG:-verified}
+    image: ${IMAGE_REGISTRY}/${IMAGE_NAMESPACE:-cloudmax}/diagnostic-mcp-server:${IMAGE_TAG:-verified}
     container_name: cloudmax-mcp-server
     environment:
       - OPA_URL=http://opa:8181
@@ -261,7 +261,7 @@ services:
     restart: unless-stopped
 
   mcp-nginx:
-    image: ${ACR_REGISTRY}/${IMAGE_NAMESPACE:-cloudmax}/mcp-nginx:${IMAGE_TAG:-verified}
+    image: ${IMAGE_REGISTRY}/${IMAGE_NAMESPACE:-cloudmax}/mcp-nginx:${IMAGE_TAG:-verified}
     container_name: cloudmax-mcp-nginx
     ports:
       - "8443:8443"
@@ -285,7 +285,7 @@ services:
     restart: unless-stopped
 
   code-triage-agent:
-    image: ${ACR_REGISTRY}/${IMAGE_NAMESPACE:-cloudmax}/code-triage-agent:${IMAGE_TAG:-verified}
+    image: ${IMAGE_REGISTRY}/${IMAGE_NAMESPACE:-cloudmax}/code-triage-agent:${IMAGE_TAG:-verified}
     container_name: cloudmax-code-triage-agent
     command: uvicorn src.a2a_app:app --host 0.0.0.0 --port 8002
     networks:

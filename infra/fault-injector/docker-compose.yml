@@ -6,7 +6,7 @@
 # Adaptations from upstream:
 #   - All 4 custom-built services (fault-service, fault-notification,
 #     custom-ui-backend, custom-ui-frontend) use `image:` refs pointing at
-#     ACR instead of `build:` blocks -- pre-built and published by
+#     GHCR instead of `build:` blocks -- pre-built and published by
 #     image-build-push-hotel.yml (fault-injector-* images), the same
 #     no-PAT-on-the-VM posture already used for the hotel app's 7 images.
 #     Airflow itself (webserver/scheduler/worker/triggerer/init) keeps using
@@ -260,7 +260,7 @@ services:
   # ============================================
 
   custom-ui-backend:
-    image: ${ACR_REGISTRY}/${IMAGE_NAMESPACE:-cloudmax}/fault-injector-ui-backend:${FAULT_INJECTOR_IMAGE_TAG:-latest}
+    image: ${IMAGE_REGISTRY}/${IMAGE_NAMESPACE:-cloudmax}/fault-injector-ui-backend:${FAULT_INJECTOR_IMAGE_TAG:-latest}
     container_name: fault-gen-backend
     ports:
       - "3009:3009"
@@ -279,7 +279,7 @@ services:
     restart: unless-stopped
 
   custom-ui-frontend:
-    image: ${ACR_REGISTRY}/${IMAGE_NAMESPACE:-cloudmax}/fault-injector-ui-frontend:${FAULT_INJECTOR_IMAGE_TAG:-latest}
+    image: ${IMAGE_REGISTRY}/${IMAGE_NAMESPACE:-cloudmax}/fault-injector-ui-frontend:${FAULT_INJECTOR_IMAGE_TAG:-latest}
     container_name: fault-gen-application
     ports:
       - "4009:4009"
@@ -290,7 +290,7 @@ services:
     restart: unless-stopped
 
   fault-notification:
-    image: ${ACR_REGISTRY}/${IMAGE_NAMESPACE:-cloudmax}/fault-injector-notification:${FAULT_INJECTOR_IMAGE_TAG:-latest}
+    image: ${IMAGE_REGISTRY}/${IMAGE_NAMESPACE:-cloudmax}/fault-injector-notification:${FAULT_INJECTOR_IMAGE_TAG:-latest}
     container_name: fault-notification
     environment:
       DB_USERNAME: airflow
@@ -305,7 +305,7 @@ services:
     restart: unless-stopped
 
   fault-service:
-    image: ${ACR_REGISTRY}/${IMAGE_NAMESPACE:-cloudmax}/fault-injector-service:${FAULT_INJECTOR_IMAGE_TAG:-latest}
+    image: ${IMAGE_REGISTRY}/${IMAGE_NAMESPACE:-cloudmax}/fault-injector-service:${FAULT_INJECTOR_IMAGE_TAG:-latest}
     container_name: fault-service
     ports:
       - "8010:8000"

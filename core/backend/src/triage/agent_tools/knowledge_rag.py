@@ -103,6 +103,7 @@ async def search_in_knowledge_base_async(query: str) -> str:
             RunbookDBModel.content,
             RunbookDBModel.embedding.cosine_distance(query_embedding_list).label('distance')
         ).where(
+            RunbookDBModel.is_draft.is_(False),
             RunbookDBModel.embedding.is_not(None),
             RunbookDBModel.embedding.cosine_distance(query_embedding_list) <= (1.0 - KNOWLEDGE_BASE_MIN_SIMILARITY)
         ).order_by(
