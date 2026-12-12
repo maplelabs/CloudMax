@@ -8,6 +8,7 @@ import logging
 from typing import Any, Dict
 
 from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -211,7 +212,6 @@ async def grafana_webhook(
 
             if automatic_triage and new_alerts_for_triage:
                 import uuid
-                from sqlalchemy import select
 
                 for alert in new_alerts_for_triage:
                     try:

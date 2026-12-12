@@ -534,9 +534,11 @@ async def test_semantic_search_string_embedding_error(client, mock_embedding_man
 
     response = await client.get("/v1/runbooks?search_string=test&semantic_search=true")
 
-    # Should handle invalid embedding format
+    # Should handle invalid embedding format. The global HTTP exception
+    # handler replaces the specific detail with a generic message for all
+    # 5xx responses to avoid leaking internal errors.
     assert response.status_code == 500
-    assert "Failed to process request" in response.json()["detail"]
+    assert response.json()["detail"] == "Internal server error"
 
 
 async def test_semantic_search_empty_embedding_error(client, mock_embedding_manager):
@@ -548,7 +550,7 @@ async def test_semantic_search_empty_embedding_error(client, mock_embedding_mana
 
     # Should handle empty embedding
     assert response.status_code == 500
-    assert "Failed to process request" in response.json()["detail"]
+    assert response.json()["detail"] == "Internal server error"
 
 
 async def test_semantic_search_non_numeric_embedding_error(client, mock_embedding_manager):
@@ -560,7 +562,7 @@ async def test_semantic_search_non_numeric_embedding_error(client, mock_embeddin
 
     # Should handle non-numeric embedding values
     assert response.status_code == 500
-    assert "Failed to process request" in response.json()["detail"]
+    assert response.json()["detail"] == "Internal server error"
 
 
 async def test_semantic_search_success_with_results(client, mock_embedding_manager, sample_runbooks):
@@ -760,7 +762,7 @@ async def test_update_runbook_embedding_generation_failure(client, sample_runboo
                                         json={"content": "Updated content"})
 
         assert response.status_code == 500
-        assert "Failed to generate embedding" in response.json()["detail"]
+        assert response.json()["detail"] == "Internal server error"
     else:
         pytest.skip("No sample runbooks available")
 
@@ -866,7 +868,7 @@ async def test_delete_runbook_database_failure(client, sample_runbooks):
             response = await client.delete(f"/v1/runbooks/{runbook_id}")
 
         assert response.status_code == 500
-        assert "Failed to delete runbook" in response.json()["detail"]
+        assert response.json()["detail"] == "Internal server error"
     else:
         pytest.skip("No sample runbooks available")
 
@@ -880,7 +882,7 @@ async def test_database_query_exception_handling(client):
         response = await client.get("/v1/runbooks")
 
     assert response.status_code == 500
-    assert "Failed to process request" in response.json()["detail"]
+    assert response.json()["detail"] == "Internal server error"
 
 
 async def test_create_runbook_string_embedding_handling(client, mock_embedding_manager):
@@ -1018,12 +1020,11 @@ async def test_bulk_upload_no_files(client):
     # Let's test by sending the request without any files in the form data
     response = await client.post("/v1/runbooks", data={})
 
-    # This should trigger FastAPI's validation error for missing required parameter
+    # This should trigger FastAPI's validation error for missing required
+    # parameter. The global request-validation handler sanitizes the detail
+    # to a generic message rather than exposing per-field validation errors.
     assert response.status_code == 422
-    response_data = response.json()
-    assert "detail" in response_data
-    # Check that it's a validation error about missing files parameter
-    assert any("files" in str(error).lower() for error in response_data["detail"])
+    assert response.json()["detail"] == "Invalid request payload"
 
 
 async def test_bulk_upload_none_files(client):
@@ -1032,10 +1033,7 @@ async def test_bulk_upload_none_files(client):
 
     # FastAPI should return 422 for missing required parameter
     assert response.status_code == 422
-    response_data = response.json()
-    assert "detail" in response_data
-    # Check that it's a validation error about missing files parameter
-    assert any("files" in str(error).lower() for error in response_data["detail"])
+    assert response.json()["detail"] == "Invalid request payload"
 
 
 async def test_bulk_upload_too_many_files(client):
@@ -1434,8 +1432,8 @@ async def test_bulk_delete_success(client, sample_runbooks):
     runbook_ids = [str(sample_runbooks[0].id), str(sample_runbooks[1].id), str(sample_runbooks[2].id)]
 
     # Act: Bulk delete
-    response = await client.delete(
-        "/v1/runbooks",
+    response = await client.post(
+        "/v1/runbooks/bulk-delete",
         json={"runbook_ids": runbook_ids}
     )
 

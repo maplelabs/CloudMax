@@ -125,22 +125,24 @@ def build_kpi_metrics_query(start_time: datetime, end_time: datetime = None):
     # Query metrics from INDIVIDUAL triages (ungrouped alerts only)
     # Exclude triages for alerts that are part of a group (group_id IS NOT NULL)
     # because those metrics are stored at the group level
-    individual_query = (
+    #
+    # NOTE: Triage and evaluation costs are aggregated in SEPARATE subqueries
+    # (instead of a single join across Alert -> Triage -> Evaluation) to avoid
+    # a cartesian product. An alert can have multiple triages AND multiple
+    # evaluations, so joining both in one query fans out rows (N triages x M
+    # evaluations), causing each cost to be summed once per row on the other
+    # side (e.g. the triage cost gets counted M times). Aggregating each
+    # relationship independently keeps the sums correct regardless of how
+    # many triages/evaluations an alert has.
+    individual_triage_query = (
         select(
             func.sum(func.coalesce(TriageDbModel.price_usd, 0)).label('individual_triage_cost'),
-            func.sum(func.coalesce(EvaluationDbModel.price_usd, 0)).label('individual_eval_cost'),
             func.sum(
                 func.coalesce(
                     func.cast(TriageDbModel.llm_metrics['total_llm_calls'].astext, Integer),
                     0
                 )
             ).label('individual_triage_llm_calls'),
-            func.sum(
-                func.coalesce(
-                    func.cast(EvaluationDbModel.llm_metrics['total_llm_calls'].astext, Integer),
-                    0
-                )
-            ).label('individual_eval_llm_calls'),
             func.avg(
                 func.coalesce(
                     func.cast(TriageDbModel.llm_metrics['p95_latency_sec'].astext, Numeric),
@@ -150,7 +152,22 @@ def build_kpi_metrics_query(start_time: datetime, end_time: datetime = None):
         )
         .select_from(AlertDbModel)
         .join(TriageDbModel, TriageDbModel.alert_id == AlertDbModel.id)
-        .outerjoin(
+        .where(time_filter_alert)
+        .where(AlertDbModel.group_id.is_(None))  # Only ungrouped alerts
+    ).subquery()
+
+    individual_eval_query = (
+        select(
+            func.sum(func.coalesce(EvaluationDbModel.price_usd, 0)).label('individual_eval_cost'),
+            func.sum(
+                func.coalesce(
+                    func.cast(EvaluationDbModel.llm_metrics['total_llm_calls'].astext, Integer),
+                    0
+                )
+            ).label('individual_eval_llm_calls')
+        )
+        .select_from(AlertDbModel)
+        .join(
             EvaluationDbModel,
             (EvaluationDbModel.alert_id == AlertDbModel.id) & (EvaluationDbModel.status == Status.SUCCESS)
         )
@@ -158,50 +175,81 @@ def build_kpi_metrics_query(start_time: datetime, end_time: datetime = None):
         .where(AlertDbModel.group_id.is_(None))  # Only ungrouped alerts
     ).subquery()
 
+    individual_query = (
+        select(
+            individual_triage_query.c.individual_triage_cost,
+            individual_eval_query.c.individual_eval_cost,
+            individual_triage_query.c.individual_triage_llm_calls,
+            individual_eval_query.c.individual_eval_llm_calls,
+            individual_triage_query.c.individual_avg_p95_latency
+        )
+        .select_from(individual_triage_query)
+        .join(individual_eval_query, literal(True))
+    ).subquery()
+
     # Query metrics from GROUP triages and evaluations
     # Group triage metrics are in alert_groups table
     # Group evaluation metrics are in evaluations table with group_id
     from src.server.models.db import AlertGroupDBModel
 
-    group_query = (
+    # NOTE: Group triage cost/LLM-calls come from a single column on
+    # AlertGroupDBModel (one row per group), while a group can have multiple
+    # evaluations. Aggregating both in a single joined query would fan out
+    # the group's own triage cost once per evaluation row (same cartesian
+    # product issue as the individual-alert query above), so the group
+    # triage metrics and group evaluation metrics are computed in separate
+    # subqueries and combined afterward.
+    group_triage_query = select(
+        func.sum(func.coalesce(AlertGroupDBModel.price_usd, 0)).label('group_triage_cost'),
+        func.sum(
+            func.coalesce(
+                func.cast(AlertGroupDBModel.llm_metrics['total_llm_calls'].astext, Integer),
+                0
+            )
+        ).label('group_triage_llm_calls'),
+        func.avg(
+            func.coalesce(
+                func.cast(AlertGroupDBModel.llm_metrics['p95_latency_sec'].astext, Numeric),
+                0
+            )
+        ).label('group_avg_p95_latency')
+    ).where(AlertGroupDBModel.created_at >= start_time)
+    if end_time:
+        group_triage_query = group_triage_query.where(AlertGroupDBModel.created_at < end_time)
+    group_triage_query = group_triage_query.subquery()
+
+    group_eval_query = (
         select(
-            # Group triage cost
-            func.sum(func.coalesce(AlertGroupDBModel.price_usd, 0)).label('group_triage_cost'),
-            # Group evaluation cost
             func.sum(func.coalesce(EvaluationDbModel.price_usd, 0)).label('group_eval_cost'),
-            # Group triage LLM calls
-            func.sum(
-                func.coalesce(
-                    func.cast(AlertGroupDBModel.llm_metrics['total_llm_calls'].astext, Integer),
-                    0
-                )
-            ).label('group_triage_llm_calls'),
-            # Group evaluation LLM calls
             func.sum(
                 func.coalesce(
                     func.cast(EvaluationDbModel.llm_metrics['total_llm_calls'].astext, Integer),
                     0
                 )
-            ).label('group_eval_llm_calls'),
-            # Average P95 latency from groups
-            func.avg(
-                func.coalesce(
-                    func.cast(AlertGroupDBModel.llm_metrics['p95_latency_sec'].astext, Numeric),
-                    0
-                )
-            ).label('group_avg_p95_latency')
+            ).label('group_eval_llm_calls')
         )
         .select_from(AlertGroupDBModel)
-        .outerjoin(
+        .join(
             EvaluationDbModel,
             (EvaluationDbModel.group_id == AlertGroupDBModel.id) & (EvaluationDbModel.status == Status.SUCCESS)
         )
         .where(AlertGroupDBModel.created_at >= start_time)
     )
     if end_time:
-        group_query = group_query.where(AlertGroupDBModel.created_at < end_time)
+        group_eval_query = group_eval_query.where(AlertGroupDBModel.created_at < end_time)
+    group_eval_query = group_eval_query.subquery()
 
-    group_query = group_query.subquery()
+    group_query = (
+        select(
+            group_triage_query.c.group_triage_cost,
+            group_eval_query.c.group_eval_cost,
+            group_triage_query.c.group_triage_llm_calls,
+            group_eval_query.c.group_eval_llm_calls,
+            group_triage_query.c.group_avg_p95_latency
+        )
+        .select_from(group_triage_query)
+        .join(group_eval_query, literal(True))
+    ).subquery()
 
     # Combine individual and group metrics
     avg_latency_numerator = (
