@@ -193,6 +193,10 @@ async def process_batch_alerts_for_grouping_async(
         "errors": [],
     }
 
+    if not alert_ids:
+        logger.info("[Batch Grouping] alert_ids=[] -> Empty batch, skipping processing")
+        return stats
+
     try:
         async with async_db_session() as session:
             # Fetch specified alerts

@@ -228,7 +228,7 @@ async def _perform_semantic_search(
             runbooks.append(RunbookListItem(
                 id=str(row.id),
                 name=row.title,
-                source_type=row.source_type,
+                source_type=str(row.source_type),
                 content_size_bytes=row.content_size_bytes,
                 created_at=row.created_at,
                 updated_at=row.updated_at,

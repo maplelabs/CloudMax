@@ -76,7 +76,7 @@ async def test_empty_alerts_list(client):
     assert data["status"] == "ok"
     assert data["inserted"] == 0
     assert data["updated"] == 0
-    assert data["triage_jobs_created"] == 0
+    assert data["alerts_enqueued_for_grouping"] == 0
 
 
 # Firing alert tests
@@ -96,7 +96,7 @@ async def test_insert_single_firing_alert(client):
     assert response.status_code == 200
     assert data["inserted"] == 1
     assert data["updated"] == 0
-    assert data["triage_jobs_created"] == 1
+    assert data["alerts_enqueued_for_grouping"] == 1
 
 
 async def test_insert_multiple_firing_alerts(client):
@@ -111,7 +111,7 @@ async def test_insert_multiple_firing_alerts(client):
     assert response.status_code == 200
     assert data["inserted"] == 2
     assert data["updated"] == 0
-    assert data["triage_jobs_created"] == 2
+    assert data["alerts_enqueued_for_grouping"] == 2
 
 
 async def test_severity_mapping(client):
@@ -126,7 +126,7 @@ async def test_severity_mapping(client):
     data = response.json()
     assert response.status_code == 200
     assert data["inserted"] == 3
-    assert data["triage_jobs_created"] == 3
+    assert data["alerts_enqueued_for_grouping"] == 3
 
 
 async def test_external_id_hashing(client):
@@ -140,7 +140,7 @@ async def test_external_id_hashing(client):
     data = response.json()
     assert response.status_code == 200
     assert data["inserted"] == 2
-    assert data["triage_jobs_created"] == 2
+    assert data["alerts_enqueued_for_grouping"] == 2
 
 
 async def test_alert_without_fingerprint(client):
@@ -150,7 +150,7 @@ async def test_alert_without_fingerprint(client):
     assert response.status_code == 200
     assert data["inserted"] == 1
     assert data["updated"] == 0
-    assert data["triage_jobs_created"] == 1
+    assert data["alerts_enqueued_for_grouping"] == 1
 
 
 # Resolved alert tests
@@ -238,7 +238,7 @@ async def test_unexpected_error_handling(client, mock_enqueue_triage_job):
     data = response.json()
     assert response.status_code == 200
     assert data["inserted"] == 1
-    assert data["triage_jobs_created"] == 1  # current webhook still counts it
+    assert data["alerts_enqueued_for_grouping"] == 1  # current webhook still counts it
 
 
 async def test_partial_triage_failure(client, mock_enqueue_triage_job):
@@ -263,7 +263,7 @@ async def test_partial_triage_failure(client, mock_enqueue_triage_job):
 
     assert response.status_code == 200
     assert data["inserted"] == 2
-    assert data["triage_jobs_created"] == 2  # current implementation still counts both
+    assert data["alerts_enqueued_for_grouping"] == 2  # current implementation still counts both
 
 
 # Edge case tests
@@ -276,7 +276,7 @@ async def test_alert_without_labels(client):
 
     assert response.status_code == 200
     assert data["inserted"] == 1
-    assert data["triage_jobs_created"] == 1
+    assert data["alerts_enqueued_for_grouping"] == 1
 
 
 async def test_alert_with_large_labels_dict(client):
@@ -288,7 +288,7 @@ async def test_alert_with_large_labels_dict(client):
 
     assert response.status_code == 200
     assert data["inserted"] == 1
-    assert data["triage_jobs_created"] == 1
+    assert data["alerts_enqueued_for_grouping"] == 1
 
 
 async def test_duplicate_insertion_same_external_id(client):
@@ -305,7 +305,7 @@ async def test_duplicate_insertion_same_external_id(client):
 
     assert response.status_code == 200
     assert data["inserted"] == 2
-    assert data["triage_jobs_created"] == 2
+    assert data["alerts_enqueued_for_grouping"] == 2
 
 
 async def test_alert_missing_severity_defaults_to_P3(client):
@@ -316,14 +316,15 @@ async def test_alert_missing_severity_defaults_to_P3(client):
 
     assert response.status_code == 200
     assert data["inserted"] == 1
-    assert data["triage_jobs_created"] == 1
+    assert data["alerts_enqueued_for_grouping"] == 1
 
 
 # Automatic triage disabled tests
 
 async def test_automatic_triage_disabled_single_alert(client, mock_enqueue_triage_job):
     """When automatic triage is disabled, alerts are inserted but no triage jobs created"""
-    with patch("src.server.apis_v1.webhooks.is_automatic_triage_enabled", new=AsyncMock(return_value=False)):
+    with patch("src.server.apis_v1.webhooks.is_automatic_triage_enabled", new=AsyncMock(return_value=False)), \
+            patch("src.server.apis_v1.webhooks.is_alert_grouping_enabled", new=AsyncMock(return_value=False)):
         payload = {
             "alerts": [
                 {
@@ -339,7 +340,7 @@ async def test_automatic_triage_disabled_single_alert(client, mock_enqueue_triag
         assert response.status_code == 200
         assert data["inserted"] == 1
         assert data["updated"] == 0
-        assert data["triage_jobs_created"] == 0
+        assert data["alerts_enqueued_for_grouping"] == 0
         assert data["automatic_triage"] is False
 
         # Verify enqueue_triage_job was never called
@@ -348,7 +349,8 @@ async def test_automatic_triage_disabled_single_alert(client, mock_enqueue_triag
 
 async def test_automatic_triage_disabled_multiple_alerts(client, mock_enqueue_triage_job):
     """When automatic triage is disabled, multiple alerts are inserted but no triage jobs created"""
-    with patch("src.server.apis_v1.webhooks.is_automatic_triage_enabled", new=AsyncMock(return_value=False)):
+    with patch("src.server.apis_v1.webhooks.is_automatic_triage_enabled", new=AsyncMock(return_value=False)), \
+            patch("src.server.apis_v1.webhooks.is_alert_grouping_enabled", new=AsyncMock(return_value=False)):
         payload = {
             "alerts": [
                 {"status": "firing", "labels": {"alertname": "CPUHigh", "severity": "critical"}, "fingerprint": "f1"},
@@ -362,7 +364,7 @@ async def test_automatic_triage_disabled_multiple_alerts(client, mock_enqueue_tr
         assert response.status_code == 200
         assert data["inserted"] == 3
         assert data["updated"] == 0
-        assert data["triage_jobs_created"] == 0
+        assert data["alerts_enqueued_for_grouping"] == 0
         assert data["automatic_triage"] is False
 
         # Verify enqueue_triage_job was never called
@@ -371,7 +373,8 @@ async def test_automatic_triage_disabled_multiple_alerts(client, mock_enqueue_tr
 
 async def test_automatic_triage_disabled_resolved_alerts(client, mock_db_session, mock_enqueue_triage_job):
     """When automatic triage is disabled, resolved alerts still work normally"""
-    with patch("src.server.apis_v1.webhooks.is_automatic_triage_enabled", new=AsyncMock(return_value=False)):
+    with patch("src.server.apis_v1.webhooks.is_automatic_triage_enabled", new=AsyncMock(return_value=False)), \
+            patch("src.server.apis_v1.webhooks.is_alert_grouping_enabled", new=AsyncMock(return_value=False)):
         mock_alert = MagicMock()
         mock_alert.id = 1
         mock_alert.alert_status = "firing"
@@ -393,7 +396,7 @@ async def test_automatic_triage_disabled_resolved_alerts(client, mock_db_session
         assert response.status_code == 200
         assert data["updated"] == 1
         assert data["inserted"] == 0
-        assert data["triage_jobs_created"] == 0
+        assert data["alerts_enqueued_for_grouping"] == 0
         assert data["automatic_triage"] is False
         assert mock_alert.alert_status == "resolved"
 
@@ -418,5 +421,5 @@ async def test_automatic_triage_enabled_response_format(client):
 
         assert response.status_code == 200
         assert data["inserted"] == 1
-        assert data["triage_jobs_created"] == 1
+        assert data["alerts_enqueued_for_grouping"] == 1
         assert data["automatic_triage"] is True
