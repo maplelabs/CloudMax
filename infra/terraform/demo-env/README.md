@@ -4,7 +4,7 @@ Provisions the Azure infrastructure for a single ephemeral CloudMax demo: VM,
 OS + data disks (snapshot-restored or fresh — see
 [DEMO-01.1 lifecycle strategy](../../../planning/DEMO-01-lifecycle-and-snapshot-strategy.md)),
 NIC, NSG (443/80 only), static public IP, and a system-assigned managed
-identity with `AcrPull` + Key Vault secret `get`/`list`.
+identity with Key Vault secret `get`/`list`.
 
 **Status:** draft scaffold for review. The VM is defined via the `azapi`
 provider (raw `Microsoft.Compute/virtualMachines`) rather than
@@ -28,7 +28,6 @@ module "demo" {
   source = "./infra/terraform/demo-env"
 
   demo_name             = "acme-poc"
-  container_registry_id = "<ACR resource ID>"
   key_vault_id          = "<Key Vault resource ID>"
   admin_ssh_public_key  = file("~/.ssh/id_ed25519.pub")
 

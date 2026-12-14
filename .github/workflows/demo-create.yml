@@ -260,14 +260,6 @@ jobs:
           ARM_USE_OIDC: "true"
           TF_VAR_demo_name: ${{ inputs.demo_name }}
           TF_VAR_resource_group_name: ${{ vars.DEMO_RESOURCE_GROUP }}
-          # NOTE: container_registry_id / the resulting AcrPull role
-          # assignment is now vestigial -- the VM pulls from GHCR via
-          # docker login (GITHUB_TOKEN), not its managed identity, since
-          # the GHCR migration above. Left wired through for now (it's a
-          # no-cost RBAC assignment); remove this var and the Terraform
-          # module's azurerm_role_assignment.acr_pull once ACR itself is
-          # decommissioned.
-          TF_VAR_container_registry_id: ${{ vars.ACR_REGISTRY_ID }}
           TF_VAR_key_vault_id: ${{ vars.DEMO_KEY_VAULT_ID }}
           TF_VAR_os_disk_snapshot_id: ${{ steps.snapshots.outputs.os_snapshot_id }}
           TF_VAR_data_disk_snapshot_id: ${{ steps.snapshots.outputs.data_snapshot_id }}

@@ -460,13 +460,10 @@ resource "azapi_resource" "demo_vm" {
   ]
 }
 
-# --- Managed identity access: AcrPull + Key Vault get/list ------------------
-
-resource "azurerm_role_assignment" "acr_pull" {
-  scope                = var.container_registry_id
-  role_definition_name = "AcrPull"
-  principal_id         = azapi_resource.demo_vm.identity[0].principal_id
-}
+# --- Managed identity access: Key Vault get/list -----------------------
+# (AcrPull role assignment removed -- the VM pulls images from GHCR via
+# `docker login` with GITHUB_TOKEN, not its managed identity. ACR itself
+# has been decommissioned.)
 
 # cloudmax-kv uses Azure RBAC authorization (not the legacy Access Policy
 # model) -- Azure rejects azurerm_key_vault_access_policy writes against an
