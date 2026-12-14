@@ -675,8 +675,8 @@ jobs:
               docker compose up -d
 
               # grafana is force-recreated unconditionally (unlike the rest
-              # of this stack, which relies on `docker compose up -d`'s
-              # normal change-detection) because its alert rules
+              # of this stack, which relies on normal `docker compose up -d`
+              # change-detection) because its alert rules
               # (config/grafana/alerting/rules.yml) and dashboards are
               # bind-mounted config files, not part of this docker-compose
               # service definition itself. On a re-run against an
