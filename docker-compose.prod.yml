@@ -23,6 +23,14 @@
 # fetches these from the cloudmax-kv Key Vault via the VM's managed identity
 # and exports them before `docker compose up` runs, per DEMO-01.5 §4 (no
 # secret baked into image, disk, or repo).
+#
+# AZURE_ANTHROPIC_API_KEY and CODE_TRIAGE_GITHUB_TOKEN (for the
+# code-triage-agent service below) come from GitHub Actions repo secrets
+# (LLM_API_KEY and CODE_TRIAGE_GITHUB_TOKEN respectively) instead of Key
+# Vault -- demo-create.yml passes them to the VM as run-command parameters
+# (never embedded in script text/logs) and exports them before `docker
+# compose up` runs, same no-secret-at-rest posture as the Key Vault path
+# above.
 
 services:
   # One-time DB migration, runs and exits before backend/triager/etc. start.
@@ -288,6 +296,12 @@ services:
     image: ${IMAGE_REGISTRY}/${IMAGE_NAMESPACE:-cloudmax}/code-triage-agent:${IMAGE_TAG:-verified}
     container_name: cloudmax-code-triage-agent
     command: uvicorn src.a2a_app:app --host 0.0.0.0 --port 8002
+    environment:
+      LLM_MODE: AZURE_ANTHROPIC
+      AZURE_ANTHROPIC_ENDPOINT: ${LLM_ENDPOINT_URL}
+      AZURE_ANTHROPIC_API_KEY: ${AZURE_ANTHROPIC_API_KEY}
+      AZURE_ANTHROPIC_MODEL_ID: ${LLM_MODEL_ID}
+      GITHUB_TOKEN: ${CODE_TRIAGE_GITHUB_TOKEN}
     networks:
       - cloudmax-network
     healthcheck:
