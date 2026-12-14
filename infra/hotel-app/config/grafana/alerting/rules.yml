@@ -32,8 +32,10 @@ apiVersion: 1
 # (also confirmed live -- provenance stayed 'file' after a redeploy).
 # The ONLY supported way to change isPaused (or anything else) on these
 # rules is to edit this file and redeploy Grafana -- see each rule's
-# isPaused field below (nginx-error, high-api-failure, and
-# nginx-high-http-error-count are currently paused this way).
+# isPaused field below (nginx-error and nginx-high-http-error-count are
+# currently paused this way; high-api-failure was un-paused to give
+# generic 5xx-producing faults -- e.g. fault_postgres_statement_timeout,
+# the ES app-level faults -- an active alert path into triage).
 
 # hotel-app-alerts group (previously containing only nginx-5xx-high /
 # "Nginx HTTP 5xx Errors High") removed at user's request -- not required.
@@ -306,7 +308,7 @@ groups:
         for: 1m
         noDataState: OK
         execErrState: Error
-        isPaused: true
+        isPaused: false
         labels:
           severity: P1
         notification_settings:
