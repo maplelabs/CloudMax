@@ -674,6 +674,22 @@ jobs:
               docker compose pull
               docker compose up -d
 
+              # grafana is force-recreated unconditionally (unlike the rest
+              # of this stack, which relies on `docker compose up -d`'s
+              # normal change-detection) because its alert rules
+              # (config/grafana/alerting/rules.yml) and dashboards are
+              # bind-mounted config files, not part of this docker-compose
+              # service definition itself. On a re-run against an
+              # already-running VM (git reset --hard updates the file on
+              # disk, no destroy/recreate of the VM), `docker compose up -d`
+              # sees no change to the grafana service block and leaves the
+              # already-running container untouched -- Grafana only re-reads
+              # its file-provisioned rules/dashboards at container startup,
+              # so a content-only edit to rules.yml would otherwise silently
+              # never take effect without this. No-op cost: a few seconds of
+              # Grafana downtime per deploy.
+              docker compose up -d --force-recreate grafana
+
               # --- Seed the Elasticsearch "hotels" index -----------------
               # Nothing in this stack (no compose service, init script, or
               # app code) ever creates or populates the "hotels" index.
