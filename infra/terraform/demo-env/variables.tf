@@ -91,12 +91,9 @@ variable "base_image" {
   }
 }
 
-# --- Identity / access (AcrPull + Key Vault get/list, per acceptance crit.) -
-
-variable "container_registry_id" {
-  description = "Resource ID of the ACR instance the demo VM's managed identity needs AcrPull on."
-  type        = string
-}
+# --- Identity / access (Key Vault get/list, per acceptance crit.) ----------
+# (container_registry_id / AcrPull removed -- ACR has been decommissioned;
+# the VM now pulls images from GHCR via `docker login`.)
 
 variable "key_vault_id" {
   description = "Resource ID of the Key Vault the demo VM's managed identity needs secret get/list on."

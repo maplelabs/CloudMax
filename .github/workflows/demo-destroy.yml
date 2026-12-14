@@ -75,7 +75,6 @@ jobs:
           ARM_USE_OIDC: "true"
           TF_VAR_demo_name: ${{ inputs.demo_name }}
           TF_VAR_resource_group_name: ${{ vars.DEMO_RESOURCE_GROUP }}
-          TF_VAR_container_registry_id: ${{ vars.ACR_REGISTRY_ID }}
           TF_VAR_key_vault_id: ${{ vars.DEMO_KEY_VAULT_ID }}
           TF_VAR_admin_ssh_public_key: ${{ vars.DEMO_ADMIN_SSH_PUBLIC_KEY }}
         run: terraform destroy -auto-approve
