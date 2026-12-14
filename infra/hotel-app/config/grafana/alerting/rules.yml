@@ -314,6 +314,21 @@ groups:
         notification_settings:
           receiver: cloudmax-webhook
         data:
+          # Changed from rate(...) > 0.5 to increase(...) > 0, matching every
+          # other working alert in this file (kafka-dlq-message-growth,
+          # postgres-sharerowexclusive-lock, docker-container-restart --
+          # all "any occurrence in the window" checks). The prior 0.5 req/s
+          # sustained-rate threshold required ~150 failing requests within
+          # the 5m rate() window to ever cross it -- confirmed live: a
+          # single fault_postgres_statement_timeout-triggered 500 computes
+          # to only ~0.0033 req/s (1 occurrence / 300s), ~150x under
+          # threshold, so the alert never fired from a manual demo trigger.
+          # Also dropped the `namespace`/`pod` group-by labels -- confirmed
+          # against nginx-log-exporter.yml that this Docker Compose stack's
+          # nginx_http_response_count_total metric never carries those
+          # Kubernetes-style labels (only status/method/path/service exist
+          # here, plus Prometheus's own instance/job) -- vestigial from a
+          # Kubernetes-oriented template, harmless but misleading.
           - refId: A
             datasourceUid: prometheus-ds
             relativeTimeRange:
@@ -321,7 +336,7 @@ groups:
               to: 0
             model:
               refId: A
-              expr: 'sum by (instance, job, namespace, pod) (rate(nginx_http_response_count_total{status=~"5.."}[5m])) > 0.5'
+              expr: 'sum by (instance, job) (increase(nginx_http_response_count_total{status=~"5.."}[5m]))'
               instant: true
               range: false
           - refId: C
