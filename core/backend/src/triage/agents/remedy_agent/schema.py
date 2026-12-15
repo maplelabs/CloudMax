@@ -3,7 +3,7 @@ Pydantic schema for structured remediation output produced by the Remedy Agent.
 """
 from typing import List, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class RemediationStep(BaseModel):
@@ -47,3 +47,19 @@ class RemediationPlan(BaseModel):
         default=True,
         description="Always true - remediation steps are suggestions only and must be approved by a human.",
     )
+
+
+class RemedyGenerationResult(BaseModel):
+    """RemediationPlan plus the LLM usage/cost incurred generating it.
+
+    Kept separate from `RemediationPlan` itself so the persisted
+    `remediation_steps` JSON (which is `RemediationPlan.model_dump()`) stays
+    exactly what the frontend already expects, while callers can still fold
+    `tokens_used` / `price_usd` into the triage's existing cost totals.
+    """
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    plan: RemediationPlan
+    tokens_used: int = 0
+    price_usd: float = 0.0

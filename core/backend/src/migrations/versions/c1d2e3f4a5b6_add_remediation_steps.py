@@ -1,7 +1,7 @@
 """Add remediation_steps and remediation_status columns to triages and alert_groups
 
 Revision ID: c1d2e3f4a5b6
-Revises: ab41cd29e6f0
+Revises: d2f6a8b1c4e7
 Create Date: 2026-12-12 00:00:00.000000
 
 """
@@ -13,7 +13,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 
 # revision identifiers, used by Alembic.
 revision: str = "c1d2e3f4a5b6"
-down_revision: Union[str, Sequence[str], None] = "ab41cd29e6f0"
+down_revision: Union[str, Sequence[str], None] = "d2f6a8b1c4e7"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

@@ -7,6 +7,6 @@ never executes any action - it only proposes steps for a human to review
 and approve.
 """
 from .agent import RemedyAgent
-from .schema import RemediationPlan, RemediationStep
+from .schema import RemediationPlan, RemediationStep, RemedyGenerationResult
 
-__all__ = ["RemedyAgent", "RemediationPlan", "RemediationStep"]
+__all__ = ["RemedyAgent", "RemediationPlan", "RemediationStep", "RemedyGenerationResult"]
