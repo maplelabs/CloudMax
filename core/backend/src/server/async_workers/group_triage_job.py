@@ -22,7 +22,10 @@ from src.server.models.db import (
     TriageDBModel,
     EvaluationDBModel,
 )
-from src.server.services.runbook_generation import create_runbook_draft
+from src.server.services.incident_intelligence import (
+    StructuredRCA,
+    update_incident_rca,
+)
 from src.alert_grouping.services import triage_alert_group
 from src.server.utilities import get_queue
 
@@ -245,6 +248,14 @@ async def execute_group_triage_job_async(group_id: int, thread_id: str):
 
             # Update group with triage results and metrics
             group.root_cause_summary = triage_result.get("root_cause_summary", "")
+            structured_rca = triage_result.get("structured_rca")
+            incident_id = triage_result.get("incident_id")
+            if structured_rca and incident_id:
+                await update_incident_rca(
+                    session,
+                    int(incident_id),
+                    StructuredRCA.model_validate(structured_rca),
+                )
             group.tokens_used = triage_result.get("tokens_used")
             group.price_usd = triage_result.get("price_usd")
             group.processing_time_sec = triage_result.get("processing_time_sec")
@@ -345,48 +356,6 @@ async def execute_group_triage_job_async(group_id: int, thread_id: str):
 
             await session.commit()
             logger.info(f"Group evaluation record created/updated for group {group_id}")
-
-            try:
-                async with async_db_session() as draft_session:
-                    from sqlalchemy.orm import selectinload
-
-                    draft_group_result = await draft_session.execute(
-                        select(AlertGroupDBModel)
-                        .where(AlertGroupDBModel.id == group_id)
-                        .options(selectinload(AlertGroupDBModel.alerts))
-                    )
-                    draft_group = draft_group_result.scalar_one_or_none()
-                    if not draft_group:
-                        raise ValueError(
-                            f"Alert group {group_id} not found while creating runbook draft"
-                        )
-
-                    alert_context = "\n".join(
-                        f"- {alert.alert_name or 'Unknown alert'} "
-                        f"(severity: {alert.severity or 'Unknown'})"
-                        for alert in draft_group.alerts
-                    )
-                    draft = await create_runbook_draft(
-                        draft_session,
-                        title=draft_group.group_name,
-                        root_cause_summary=triage_result.get("root_cause_summary", ""),
-                        trigger_context=(
-                            f"Alert group: {draft_group.group_name}\n"
-                            f"Severity: {draft_group.severity}\n"
-                            f"Alerts:\n{alert_context or '- No alert details available.'}"
-                        ),
-                        generated_from_type="alert_group",
-                        generated_from_id=group_id,
-                    )
-                    if draft:
-                        await draft_session.commit()
-                        logger.info(
-                            f"Created runbook draft {draft.id} from alert group {group_id}"
-                        )
-            except Exception:
-                logger.exception(
-                    f"Failed to create runbook draft from alert group {group_id}"
-                )
 
         except Exception as e:
             logger.exception(

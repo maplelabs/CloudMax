@@ -20,6 +20,11 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.server.models.db import AlertDBModel, AlertGroupDBModel
+from src.server.services.incident_intelligence import (
+    ensure_incident_for_group,
+    parse_structured_rca,
+    structured_rca_prompt_context,
+)
 from src.server.utilities.llm_metrics_tracker import LLMMetricsTracker
 from src.server.utilities.rate_limiter import TokenRateLimiter
 from src.server.utilities.llm_manager import get_primary_llm_price
@@ -97,6 +102,11 @@ async def triage_alert_group(
         if not alerts:
             raise ValueError(f"No alerts found in group {group_id}")
 
+        incident, similar_incidents, similar_runbooks = await ensure_incident_for_group(
+            session, group, list(alerts)
+        )
+        await session.commit()
+
         logger.info(f"Group {group_id} contains {len(alerts)} alerts")
 
     finally:
@@ -137,12 +147,19 @@ Time Range: {group_created_at} to {group_updated_at}
 ALERTS IN GROUP (chronological order):
 {json.dumps(alerts_context, indent=2, default=str)}
 
+SIMILAR VERIFIED INCIDENTS AND APPROVED RUNBOOKS:
+{structured_rca_prompt_context(similar_incidents, similar_runbooks)}
+
 TASK: Perform Root Cause Analysis on this alert group.
 Analyze ALL alerts together to identify:
 1. The ROOT CAUSE of the incident
 2. The TIMELINE of how the incident cascaded
 3. The IMPACT on services
 4. RECOMMENDED actions to resolve
+
+Use the similar incidents and runbooks only as supporting context. Base the
+confidence level on concrete evidence in this incident and whether that evidence
+aligns with verified past incidents; do not claim a match when none was retrieved.
 
 Focus on identifying the FIRST alert (likely root cause) and understanding how the incident cascaded through the system.
 """
@@ -246,12 +263,18 @@ Focus on identifying the FIRST alert (likely root cause) and understanding how t
                 context_id=f"group_id={group_id}"
             )
 
+        if not final_analysis_content:
+            raise ValueError(f"RCA output was empty for alert group {group_id}")
+        structured_rca = parse_structured_rca(final_analysis_content)
+
         logger.info(
             f"Triage complete for group {group_id}: {final_analysis_content[:100] if final_analysis_content else 'N/A'}"
         )
 
         return {
-            "root_cause_summary": final_analysis_content or "Analysis completed",
+            "root_cause_summary": structured_rca.root_cause_summary,
+            "structured_rca": structured_rca.model_dump(),
+            "incident_id": incident.id,
             "tokens_used": tokens_used,
             "price_usd": price_usd,
             "processing_time_sec": processing_time_sec,

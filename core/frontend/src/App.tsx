@@ -15,6 +15,7 @@ const AlertDetails = lazy(() => import("./components/pages/alert-details").then(
 const AlertGroupDetails = lazy(() => import("./components/pages/alert-group-details").then(module => ({ default: module.AlertGroupDetails })));
 const Runbooks = lazy(() => import("./components/pages/runbooks").then(module => ({ default: module.Runbooks })));
 const RunbookView = lazy(() => import("./components/pages/runbook-view").then(module => ({ default: module.RunbookView })));
+const RunbookReview = lazy(() => import("./components/pages/runbook-review").then(module => ({ default: module.RunbookReview })));
 const Setup = lazy(() => import("./components/pages/setup").then(module => ({ default: module.Setup })));
 const Login = lazy(() => import("./components/pages/login").then(module => ({ default: module.Login })));
 const Register = lazy(() => import("./components/pages/register").then(module => ({ default: module.Register })));
@@ -75,6 +76,7 @@ function AppWithRouter() {
                     <Route path="/alerts/:alertId" element={<AlertDetailsRoute />} />
                     <Route path="/alert-groups/:groupId" element={<AlertGroupDetailsRoute />} />
                     <Route path="/runbooks" element={<RunbooksRoute />} />
+                    <Route path="/runbooks/review" element={<RunbookReview />} />
                     <Route path="/runbooks/:runbookId" element={<RunbookViewRoute />} />
                     <Route path="/setup" element={<Setup />} />
                     <Route path="/profile" element={<Profile />} />

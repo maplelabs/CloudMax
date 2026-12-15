@@ -27,7 +27,12 @@ from src.server.models.db import (
     RunbookDBModel,
     TriageDBModel,
 )
-from src.server.services.runbook_generation import create_runbook_draft
+from src.server.services.incident_intelligence import (
+    ensure_incident_for_alert,
+    parse_structured_rca,
+    structured_rca_prompt_context,
+    update_incident_rca,
+)
 from src.server.utilities import get_queue
 from src.server.utilities.config import is_chaos_system_enabled
 from src.server.utilities.llm_manager import get_primary_llm_price
@@ -175,6 +180,12 @@ async def run_triage_analysis(alert_id: int, triage_id: str):
 
             logger.info(f"triage_id={triage_record_id} alert_id={alert_id} -> Updated status to {Status.PROCESSING}")
 
+            incident, similar_incidents, similar_runbooks = await ensure_incident_for_alert(
+                session, alert_data
+            )
+            incident_id = incident.id
+            await session.commit()
+
             orchestrator = await OrchestratorWorkflow.build()
 
             # Get repository information from runbooks to enable Code Triage Agent
@@ -182,6 +193,10 @@ async def run_triage_analysis(alert_id: int, triage_id: str):
 
             # Include repository in the alert prompt if available
             alert_prompt = f"Alert:\n{json.dumps(alert_data.payload, indent=2, default=str)}"
+            alert_prompt += (
+                "\n\nSIMILAR VERIFIED INCIDENTS AND APPROVED RUNBOOKS:\n"
+                f"{structured_rca_prompt_context(similar_incidents, similar_runbooks)}"
+            )
             if repository:
                 alert_prompt += f"\n\nRepository: {repository}"
                 logger.info(f"Added repository '{repository}' to orchestrator input for Code Triage Agent routing")
@@ -314,9 +329,11 @@ async def run_triage_analysis(alert_id: int, triage_id: str):
 
                 # Final summary
                 if final_analysis_content:
-                    triage_record.root_cause_summary = final_analysis_content
+                    structured_rca = parse_structured_rca(final_analysis_content)
+                    triage_record.root_cause_summary = structured_rca.root_cause_summary
+                    await update_incident_rca(session, incident_id, structured_rca)
                     logger.info(f"triage_id={triage_record_id} alert_id={alert_id} -> "
-                                f"Saved analysis ({len(final_analysis_content)} chars)")
+                                f"Saved structured RCA ({len(structured_rca.root_cause_summary)} chars)")
                 else:
                     logger.warning(f"triage_id={triage_record_id} alert_id={alert_id} -> No analysis content captured")
 
@@ -338,40 +355,6 @@ async def run_triage_analysis(alert_id: int, triage_id: str):
             else:
                 logger.info(f"alert_id={alert_id} -> Chaos system enabled, will not enqueue evaluation job")
                 await session.commit()
-
-            if final_analysis_content:
-                try:
-                    async with async_db_session() as draft_session:
-                        alert_for_draft = await draft_session.get(AlertDBModel, alert_id)
-                        if not alert_for_draft:
-                            raise ValueError(f"Alert {alert_id} not found while creating runbook draft")
-
-                        alert_payload = alert_for_draft.payload or {}
-                        annotations = alert_payload.get("annotations", {})
-                        labels = alert_payload.get("labels", {})
-                        trigger_context = (
-                            f"Alert: {alert_for_draft.alert_name or labels.get('alertname', 'Unknown')}\n"
-                            f"Severity: {alert_for_draft.severity or labels.get('severity', 'Unknown')}\n"
-                            f"Description: {annotations.get('description', 'Not provided.')}"
-                        )
-                        draft = await create_runbook_draft(
-                            draft_session,
-                            title=alert_for_draft.alert_name or labels.get("alertname", f"Alert {alert_id}"),
-                            root_cause_summary=final_analysis_content,
-                            trigger_context=trigger_context,
-                            generated_from_type="alert",
-                            generated_from_id=alert_id,
-                        )
-                        if draft:
-                            await draft_session.commit()
-                            logger.info(
-                                f"Created runbook draft {draft.id} from alert {alert_id}, "
-                                f"triage {triage_id}"
-                            )
-                except Exception:
-                    logger.exception(
-                        f"Failed to create runbook draft from alert {alert_id}, triage {triage_id}"
-                    )
 
         except Exception:
 

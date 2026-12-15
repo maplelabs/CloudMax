@@ -62,6 +62,37 @@ export interface RunbookDraft {
 
 export type RunbookDraftsResponse = RunbookDraft[];
 
+export interface RunbookProposal {
+  id: number;
+  proposal_type: 'NEW' | 'UPDATE' | 'REVIEW';
+  status: 'pending' | 'approved' | 'rejected';
+  runbook_id: number | null;
+  source_incident_id: number | null;
+  incident_title: string | null;
+  proposed_title: string;
+  problem_summary: string;
+  proposed_content: string;
+  previous_content: string | null;
+  content_diff: string | null;
+  similarity_score: number | null;
+  change_summary: string | null;
+  review_reason: string | null;
+  base_version_number: number | null;
+  created_at: string;
+}
+
+export interface RunbookVersion {
+  id: number;
+  runbook_id: number;
+  version_number: number;
+  content: string;
+  change_summary: string;
+  created_by: number | null;
+  approved_by: number;
+  approved_at: string;
+  restored_from_version_id: number | null;
+}
+
 
 
 // Bulk Delete Types

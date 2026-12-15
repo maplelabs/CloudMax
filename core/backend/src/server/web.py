@@ -20,7 +20,9 @@ from src.server.apis_v1.auth import router as v1_auth_router
 from src.server.apis_v1.config import router as v1_config_router
 from src.server.apis_v1.dependencies import db_engine, validate_async_connection
 from src.server.apis_v1.fault_ledger import router as v1_fault_ledger
+from src.server.apis_v1.incidents import router as v1_incidents_router
 from src.server.apis_v1.knowledge_base import router as v1_knowledge_base_router
+from src.server.apis_v1.runbook_proposals import router as v1_runbook_proposals_router
 from src.server.apis_v1.runbooks import router as v1_runbooks_router
 from src.server.apis_v1.stats import router as v1_stats_router
 from src.server.apis_v1.users import router as v1_users_router
@@ -215,6 +217,12 @@ app.include_router(v1_knowledge_base_router, prefix="/v1/knowledge-base", tags=[
 app.include_router(v1_auth_router, prefix="/v1/auth", tags=["auth"])
 app.include_router(v1_users_router, prefix="/v1/users", tags=["users"])
 app.include_router(v1_fault_ledger, prefix="/v1/fault-ledger", tags=["Fault Ledger"])
+app.include_router(v1_incidents_router, prefix="/v1/incidents", tags=["incidents"])
+app.include_router(
+    v1_runbook_proposals_router,
+    prefix="/v1",
+    tags=["runbook-proposals", "runbook-versions"],
+)
 
 if __name__ == "__main__":
     uvicorn.run(
