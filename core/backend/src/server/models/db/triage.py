@@ -39,6 +39,10 @@ class Triage(TimestampMixin, Base):
     # Analysis results
     root_cause_summary = Column(Text, nullable=True)
 
+    # Remediation steps (structured JSON produced by the Remedy Agent after triage)
+    remediation_steps = Column(JSONB, nullable=True, doc="Structured RemediationPlan JSON")
+    remediation_status = Column(SAEnum(Status, name="status_enum"), nullable=True, index=True)
+
     # Performance metrics
     tokens_used = Column(Integer, nullable=True)
     price_usd = Column(Numeric(10, 4), nullable=True)

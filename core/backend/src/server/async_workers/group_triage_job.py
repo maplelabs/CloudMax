@@ -250,6 +250,8 @@ async def execute_group_triage_job_async(group_id: int, thread_id: str):
             group.llm_metrics = triage_result.get("llm_metrics")
             group.triage_status = "completed"
             group.triaged_at = datetime.now(timezone.utc)
+            group.remediation_steps = triage_result.get("remediation_steps")
+            group.remediation_status = triage_result.get("remediation_status", "pending")
             await session.commit()
 
             # Update individual alerts in the group to reflect group triage completion
