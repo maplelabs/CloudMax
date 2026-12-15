@@ -16,6 +16,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.server.models.api.alert_traige import TriageAIMessage, TriageToolMessage
+from src.server.models.api.alert_remediation import RemediationStepsResponse
 from src.server.models.api.enums import Status, ToolResponseType
 from src.server.models.db import AlertDBModel, TriageDBModel, EvaluationDBModel
 from src.server.utilities import get_triage_analysis_data
@@ -498,3 +499,41 @@ def format_group_root_cause_analysis_content(group, for_individual_alert: bool =
         return "**Status:** Not available\n\nThis alert is part of a group, but no root cause analysis is available."
     else:
         return "**Status:** Not available\n\nNo root cause analysis is available for this alert group."
+
+
+def format_remediation_steps_response(
+    remediation_steps: Optional[Dict], remediation_status: Optional[object]
+) -> RemediationStepsResponse:
+    """
+    Build a RemediationStepsResponse from the stored remediation_steps JSON and status.
+
+    Works for both individual alert triages (status is a `Status` enum) and alert
+    groups (status is a plain string). Handles the not-yet-generated and failed cases
+    with a friendly message.
+
+    Args:
+        remediation_steps: Stored `RemediationPlan` dict, or None if not generated yet.
+        remediation_status: Stored status value (Status enum, string, or None).
+
+    Returns:
+        RemediationStepsResponse ready to be returned by the API.
+    """
+    status_value = remediation_status.value if isinstance(remediation_status, Status) else remediation_status
+    status_str = str(status_value) if status_value else "pending"
+
+    if remediation_steps:
+        return RemediationStepsResponse(
+            status=status_str,
+            summary=remediation_steps.get("summary"),
+            steps=remediation_steps.get("steps", []),
+            requires_human_approval=remediation_steps.get("requires_human_approval", True),
+        )
+
+    if status_str in ("processing", "in_progress", "queued"):
+        message = "Remediation steps are currently being generated. Please check back shortly."
+    elif status_str in ("error", "failed"):
+        message = "Failed to generate remediation steps. Please retry the triage analysis."
+    else:
+        message = "No remediation steps are available yet. Remediation steps are generated automatically after triage completes."
+
+    return RemediationStepsResponse(status=status_str, summary=None, steps=[], message=message)

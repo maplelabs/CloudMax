@@ -12,6 +12,7 @@ from sqlalchemy.orm import joinedload, selectinload
 
 from src.server.apis_v1.dependencies import get_current_user, get_db_session
 from src.server.apis_v1.helpers import (format_root_cause_analysis_content, format_group_root_cause_analysis_content,
+                                        format_remediation_steps_response,
                                         get_alert_by_id, get_formatted_triage_analysis_messages,
                                         get_latest_triage_record, get_eval_records_for_alert,
                                         get_latest_evaluation_record, get_latest_group_evaluation_record,
@@ -19,6 +20,7 @@ from src.server.apis_v1.helpers import (format_root_cause_analysis_content, form
 from src.server.models.api.alert_details import AlertDetailResponse
 from src.server.models.api.alert_list import AlertListItem, AlertListRequest, AlertListResponse, validate_custom_time_range
 from src.server.models.api.alert_root_cause import TriageRCAResponse
+from src.server.models.api.alert_remediation import RemediationStepsResponse
 from src.server.models.api.alert_traige import TriageJourneyResponse
 from src.server.models.api.alert_triage_evaluation import TriageEvaluationResponse, ScoreCriteriaCard
 from src.server.models.api.alert_create import ManualAlertCreateRequest, ManualAlertCreateResponse
@@ -781,6 +783,70 @@ async def get_alert_root_cause(
         raise HTTPException(
             status_code=500,
             detail="Failed to retrieve root cause analysis"
+        )
+
+
+@router.get("/{id}/remediation-steps")
+async def get_alert_remediation_steps(
+        id: str,
+        current_user: str = Depends(get_current_user),
+        session: AsyncSession = Depends(get_db_session)
+) -> RemediationStepsResponse:
+    """
+    Get structured remediation steps for an alert.
+
+    If the alert belongs to a group, returns the group's remediation steps instead.
+    Remediation steps are always suggestions and require human approval before
+    being applied - they are never executed automatically.
+
+    Args:
+        id: Alert identifier
+        current_user: Authenticated user
+        session: Database session
+
+    Returns:
+        Structured remediation steps information
+
+    Raises:
+        HTTPException: 404 if alert not found, 500 for server errors
+    """
+    try:
+        logger.info(
+            f"Getting remediation steps for alert {id}, user: {current_user}")
+
+        alert = await get_alert_by_id(id, session)
+
+        if alert.group_id:
+            from src.server.models.db import AlertGroupDBModel
+            group = await session.scalar(
+                select(AlertGroupDBModel).where(AlertGroupDBModel.id == alert.group_id)
+            )
+            if group:
+                return format_remediation_steps_response(
+                    group.remediation_steps, group.remediation_status
+                )
+
+        latest_triage = await session.scalar(
+            select(TriageDBModel)
+            .where(TriageDBModel.alert_id == alert.id)
+            .order_by(TriageDBModel.created_at.desc())
+        )
+
+        if not latest_triage:
+            return format_remediation_steps_response(None, None)
+
+        return format_remediation_steps_response(
+            latest_triage.remediation_steps, latest_triage.remediation_status
+        )
+
+    except HTTPException:
+        raise
+
+    except Exception:
+        logger.exception(f"Failed to get remediation steps for alert {id}")
+        raise HTTPException(
+            status_code=500,
+            detail="Failed to retrieve remediation steps"
         )
 
 

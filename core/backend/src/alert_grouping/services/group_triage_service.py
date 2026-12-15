@@ -23,6 +23,7 @@ from src.server.models.db import AlertDBModel, AlertGroupDBModel
 from src.server.utilities.llm_metrics_tracker import LLMMetricsTracker
 from src.server.utilities.rate_limiter import TokenRateLimiter
 from src.server.utilities.llm_manager import get_primary_llm_price
+from src.triage.agents.remedy_agent import RemedyAgent
 from src.triage.utilities.cache_metrics import extract_and_log_cache_metrics
 from src.triage.workflows.orchestrator import OrchestratorWorkflow
 
@@ -250,10 +251,35 @@ Focus on identifying the FIRST alert (likely root cause) and understanding how t
             f"Triage complete for group {group_id}: {final_analysis_content[:100] if final_analysis_content else 'N/A'}"
         )
 
+        remediation_steps = None
+        remediation_status = "pending"
+        if final_analysis_content:
+            try:
+                remedy_agent = RemedyAgent()
+                alert_context = (
+                    f"Alert Group: {group_name}\n"
+                    f"Total Alerts: {len(alerts)}\n"
+                    f"Alerts: {json.dumps(alerts_context, indent=2, default=str)}"
+                )
+                plan = await remedy_agent.generate_remediation_plan(
+                    alert_context=alert_context,
+                    root_cause_summary=final_analysis_content,
+                )
+                remediation_steps = plan.model_dump()
+                remediation_status = "completed"
+                logger.info(
+                    f"group_id={group_id} -> Generated {len(plan.steps)} remediation step(s)"
+                )
+            except Exception:
+                logger.exception(f"group_id={group_id} -> Failed to generate remediation plan")
+                remediation_status = "failed"
+
         return {
             "root_cause_summary": final_analysis_content or "Analysis completed",
             "tokens_used": tokens_used,
             "price_usd": price_usd,
             "processing_time_sec": processing_time_sec,
             "llm_metrics": llm_metrics,
+            "remediation_steps": remediation_steps,
+            "remediation_status": remediation_status,
         }

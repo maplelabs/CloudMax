@@ -84,3 +84,21 @@ export interface TriageResponse {
   alert_id: string;
   messages: TriageMessage[];
 }
+
+export interface RemediationStep {
+  title: string;
+  description: string;
+  action_type: string;
+  command?: string | null;
+  risk_level: string;
+  expected_outcome?: string | null;
+  evidence?: string | null;
+}
+
+export interface RemediationStepsResponse {
+  status: string;
+  summary?: string | null;
+  steps: RemediationStep[];
+  requires_human_approval: boolean;
+  message?: string | null;
+}

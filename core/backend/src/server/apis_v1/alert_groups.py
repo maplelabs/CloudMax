@@ -14,6 +14,7 @@ from src.server.apis_v1.dependencies import get_current_user, get_db_session
 from src.server.apis_v1.helpers import (
     get_formatted_triage_analysis_messages,
     format_group_root_cause_analysis_content,
+    format_remediation_steps_response,
     get_latest_group_evaluation_record,
 )
 from src.server.models.api.alert_group_list import (
@@ -27,6 +28,7 @@ from src.server.models.api.alert_group_details import (
 )
 from src.server.models.api.alert_traige import TriageJourneyResponse
 from src.server.models.api.alert_root_cause import TriageRCAResponse
+from src.server.models.api.alert_remediation import RemediationStepsResponse
 from src.server.models.api.alert_triage_evaluation import (
     TriageEvaluationResponse,
     ScoreCriteriaCard,
@@ -392,6 +394,58 @@ async def get_alert_group_root_cause(
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to retrieve root cause analysis",
+        )
+
+
+@router.get("/{id}/remediation-steps")
+async def get_alert_group_remediation_steps(
+    id: str,
+    current_user: str = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> RemediationStepsResponse:
+    """
+    Get structured remediation steps for an alert group.
+
+    Remediation steps are always suggestions and require human approval before
+    being applied - they are never executed automatically.
+
+    Args:
+        id: Alert group identifier
+        current_user: Authenticated user
+        session: Database session
+
+    Returns:
+        Structured remediation steps information
+
+    Raises:
+        HTTPException: 404 if alert group not found, 500 for server errors
+    """
+    try:
+        logger.info(
+            f"Getting remediation steps for alert group {id}, user: {current_user}"
+        )
+
+        stmt = select(AlertGroupDBModel).where(AlertGroupDBModel.id == int(id))
+        result = await session.execute(stmt)
+        group = result.scalar_one_or_none()
+
+        if not group:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Alert group with ID '{id}' not found",
+            )
+
+        return format_remediation_steps_response(
+            group.remediation_steps, group.remediation_status
+        )
+
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception(f"Failed to get remediation steps for alert group {id}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to retrieve remediation steps",
         )
 
 
