@@ -261,14 +261,20 @@ Focus on identifying the FIRST alert (likely root cause) and understanding how t
                     f"Total Alerts: {len(alerts)}\n"
                     f"Alerts: {json.dumps(alerts_context, indent=2, default=str)}"
                 )
-                plan = await remedy_agent.generate_remediation_plan(
+                remedy_result = await remedy_agent.generate_remediation_plan(
                     alert_context=alert_context,
                     root_cause_summary=final_analysis_content,
                 )
-                remediation_steps = plan.model_dump()
+                remediation_steps = remedy_result.plan.model_dump()
                 remediation_status = "completed"
+                # Fold the Remedy Agent's own LLM cost into this group's existing
+                # tokens_used/price_usd totals so it isn't invisible to the Overview
+                # stats page (stats.py sums AlertGroupDBModel.tokens_used/price_usd).
+                tokens_used += remedy_result.tokens_used
+                price_usd += remedy_result.price_usd
                 logger.info(
-                    f"group_id={group_id} -> Generated {len(plan.steps)} remediation step(s)"
+                    f"group_id={group_id} -> Generated {len(remedy_result.plan.steps)} remediation step(s), "
+                    f"remediation cost: ${remedy_result.price_usd:.4f} ({remedy_result.tokens_used} tokens)"
                 )
             except Exception:
                 logger.exception(f"group_id={group_id} -> Failed to generate remediation plan")
