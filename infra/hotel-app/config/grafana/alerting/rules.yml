@@ -209,6 +209,14 @@ groups:
         isPaused: false
         labels:
           severity: P1
+          # Static label (not derivable from kafka_topic_partition_current_offset's
+          # own labels -- topic/partition/instance/job only, no app-level service
+          # identity) so the alert-grouping LLM has a direct, timing-independent
+          # match against high-api-failure for the booking-details cascade fault
+          # (hr_kafka_schema_mismatch_booking_details): schema mismatch -> DLQ
+          # growth here -> booking-details lookup 5xx there. Without a shared
+          # label, grouping only had a brittle "keyword + within 5 min" fallback.
+          service: hotel-booking
         notification_settings:
           receiver: cloudmax-webhook
         data:
@@ -323,12 +331,24 @@ groups:
           # single fault_postgres_statement_timeout-triggered 500 computes
           # to only ~0.0033 req/s (1 occurrence / 300s), ~150x under
           # threshold, so the alert never fired from a manual demo trigger.
-          # Also dropped the `namespace`/`pod` group-by labels -- confirmed
-          # against nginx-log-exporter.yml that this Docker Compose stack's
+          # Dropped the `namespace`/`pod` group-by labels -- confirmed against
+          # nginx-log-exporter.yml that this Docker Compose stack's
           # nginx_http_response_count_total metric never carries those
           # Kubernetes-style labels (only status/method/path/service exist
           # here, plus Prometheus's own instance/job) -- vestigial from a
           # Kubernetes-oriented template, harmless but misleading.
+          #
+          # Added `path` to the group-by: nginx-log-exporter's `service` label
+          # is a static namespace-level constant ("nginx") for every request --
+          # it never identifies which backend/route actually failed, so it's
+          # useless for correlating this generic catch-all alert (also used by
+          # unrelated faults like fault_postgres_statement_timeout and the ES
+          # app-level faults) with other alerts. `path` (e.g.
+          # /api/bookings/<id>/details) is the one label that actually names
+          # the failing endpoint, giving the alert-grouping LLM real semantic
+          # material (e.g. "booking") to correlate against
+          # kafka-dlq-message-growth for cascades like
+          # hr_kafka_schema_mismatch_booking_details, instead of zero context.
           - refId: A
             datasourceUid: prometheus-ds
             relativeTimeRange:
@@ -336,7 +356,7 @@ groups:
               to: 0
             model:
               refId: A
-              expr: 'sum by (instance, job) (increase(nginx_http_response_count_total{status=~"5.."}[5m]))'
+              expr: 'sum by (instance, job, path) (increase(nginx_http_response_count_total{status=~"5.."}[5m]))'
               instant: true
               range: false
           - refId: C
