@@ -49,10 +49,6 @@ class RunbookDetailResponse(BaseModel):
     content: str = Field(description="Full markdown content of the runbook")
 
 
-class RunbookDraftListItem(RunbookDetailResponse):
-    """A generated runbook draft awaiting human review."""
-
-
 class RunbookUpdateRequest(BaseModel):
     """Request model for updating a runbook"""
     title: Optional[str] = Field(default=None, description="Updated title for the runbook")
