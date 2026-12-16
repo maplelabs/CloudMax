@@ -9,10 +9,12 @@
 # subject becomes `repo:<org>/<repo>:environment:demo`, independent of the
 # dispatching branch/ref) -- see that workflow's header comment for details.
 #
-# Protected demo name: MAIN_DEMO_NAME (repo variable) names the one demo_name
-# reserved for the stable/stakeholder-facing demo -- destroying it is
-# refused unless dispatched from main, mirroring demo-create.yml's guard.
-# Leave MAIN_DEMO_NAME unset to disable this check.
+# Protected main demo (structural, no repo variable to configure): the
+# stable/stakeholder-facing demo is, by construction, the only demo ever
+# created with public_ip_name="cloudmax-vm-ip" (see demo-create.yml's header
+# comment). Destroying a demo_name whose EXISTING VM is tagged as bound to
+# that shared IP is refused unless dispatched from main, mirroring
+# demo-create.yml's guard.
 
 name: Destroy Demo Environment
 
@@ -41,20 +43,27 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Guard the protected main demo name
-        if: ${{ vars.MAIN_DEMO_NAME != '' && inputs.demo_name == vars.MAIN_DEMO_NAME }}
-        run: |
-          if [ "${{ github.ref }}" != "refs/heads/main" ]; then
-            echo "::error::demo_name '${{ inputs.demo_name }}' is reserved for the stable demo (MAIN_DEMO_NAME) and can only be destroyed from main (dispatched ref was '${{ github.ref }}')."
-            exit 1
-          fi
-
       - name: Azure login (OIDC)
         uses: azure/login@v2
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Guard the protected main demo
+        if: ${{ github.ref != 'refs/heads/main' }}
+        env:
+          DEMO_RESOURCE_GROUP: ${{ vars.DEMO_RESOURCE_GROUP }}
+        run: |
+          set -euo pipefail
+          EXISTING_IP_NAME=$(az vm list \
+            --resource-group "$DEMO_RESOURCE_GROUP" \
+            --query "[?tags.\"demo-name\"=='${{ inputs.demo_name }}'].tags.\"public-ip-name\" | [0]" \
+            -o tsv)
+          if [ "$EXISTING_IP_NAME" = "cloudmax-vm-ip" ]; then
+            echo "::error::demo_name '${{ inputs.demo_name }}' is bound to the protected shared IP 'cloudmax-vm-ip' (the stable demo) -- it can only be destroyed from main (dispatched ref was '${{ github.ref }}')."
+            exit 1
+          fi
 
       - name: Set up Terraform
         uses: hashicorp/setup-terraform@v3

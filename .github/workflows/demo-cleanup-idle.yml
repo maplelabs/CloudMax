@@ -1,17 +1,24 @@
 # Safety net for feature-branch demo environments created via demo-create.yml
-# with a demo_name that is NOT the protected MAIN_DEMO_NAME (e.g.
-# "dev-my-branch"). Those are meant to be ephemeral -- created at the start
-# of a work session, destroyed at the end -- but a forgotten/abandoned one
-# left running racks up real VM cost with nobody using it (the exact
+# (e.g. "dev-my-branch"). Those are meant to be ephemeral -- created at the
+# start of a work session, destroyed at the end -- but a forgotten/abandoned
+# one left running racks up real VM cost with nobody using it (the exact
 # "silent cost leak" pattern already seen with the decommissioned ACR
 # instance and stale Container Registry spend).
 #
 # Runs on a schedule, finds every demo VM (tag component=cloudmax-demo-env,
-# managed-by=terraform) in DEMO_RESOURCE_GROUP whose demo-name tag is not
-# MAIN_DEMO_NAME and whose age exceeds IDLE_HOURS_THRESHOLD (repo variable,
-# default 12), and dispatches demo-destroy.yml for each one found. Never
-# touches MAIN_DEMO_NAME regardless of age -- that one is expected to run
-# long-term.
+# managed-by=terraform) in DEMO_RESOURCE_GROUP whose age exceeds
+# IDLE_HOURS_THRESHOLD (repo variable, default 12), and dispatches
+# demo-destroy.yml for each one found.
+#
+# The stable/stakeholder-facing demo is protected WITHOUT any repo variable
+# to configure: it's the only demo that is ever created with
+# public_ip_name="cloudmax-vm-ip" (demo-create.yml only resolves that value
+# when dispatched from main -- every other branch always gets a fresh
+# per-demo IP). The Terraform module tags the VM with the public IP name it
+# actually used (`public-ip-name`), so this sweep can recognize "is this the
+# main demo?" directly from the live resource -- no MAIN_DEMO_NAME variable
+# to set up, and no risk of it drifting out of sync with which demo_name is
+# actually the stable one.
 #
 # Also runnable on-demand via workflow_dispatch (e.g. to test the detection
 # logic without waiting for the schedule, or to force an immediate sweep).
@@ -56,7 +63,6 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           DEMO_RESOURCE_GROUP: ${{ vars.DEMO_RESOURCE_GROUP }}
-          MAIN_DEMO_NAME: ${{ vars.MAIN_DEMO_NAME }}
           IDLE_HOURS_THRESHOLD: ${{ vars.IDLE_HOURS_THRESHOLD || '12' }}
           DRY_RUN: ${{ inputs.dry_run || 'false' }}
         run: |
@@ -73,16 +79,23 @@ jobs:
           # "how long has this specific VM instance been running").
           az vm list \
             --resource-group "$DEMO_RESOURCE_GROUP" \
-            --query "[?tags.\"component\"=='cloudmax-demo-env' && tags.\"managed-by\"=='terraform'].{name:name, demoName:tags.\"demo-name\", timeCreated:timeCreated}" \
+            --query "[?tags.\"component\"=='cloudmax-demo-env' && tags.\"managed-by\"=='terraform'].{name:name, demoName:tags.\"demo-name\", publicIpName:tags.\"public-ip-name\", timeCreated:timeCreated}" \
             -o json > /tmp/demo_vms.json
 
           COUNT=$(python3 -c "import json; print(len(json.load(open('/tmp/demo_vms.json'))))")
           echo "Found $COUNT demo VM(s) total."
 
-          python3 - "$MAIN_DEMO_NAME" "$THRESHOLD_SECONDS" "$NOW_EPOCH" <<'PYEOF'
+          python3 - "$THRESHOLD_SECONDS" "$NOW_EPOCH" <<'PYEOF'
           import json, sys, datetime
 
-          main_demo_name, threshold_seconds, now_epoch = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+          # The main/stable demo is the only one ever created with this
+          # shared static IP -- demo-create.yml only resolves
+          # public_ip_name to this value when dispatched from main. Any
+          # other demo always gets its own fresh per-demo IP, so this check
+          # needs no separate repo variable to stay in sync with.
+          PROTECTED_PUBLIC_IP_NAME = "cloudmax-vm-ip"
+
+          threshold_seconds, now_epoch = int(sys.argv[1]), int(sys.argv[2])
           vms = json.load(open("/tmp/demo_vms.json"))
 
           stale = []
@@ -90,8 +103,8 @@ jobs:
               demo_name = vm.get("demoName")
               if not demo_name:
                   continue
-              if main_demo_name and demo_name == main_demo_name:
-                  print(f"Skipping '{demo_name}' -- protected MAIN_DEMO_NAME.")
+              if vm.get("publicIpName") == PROTECTED_PUBLIC_IP_NAME:
+                  print(f"Skipping '{demo_name}' -- bound to the protected shared IP '{PROTECTED_PUBLIC_IP_NAME}' (this is the main demo).")
                   continue
               created = vm.get("timeCreated")
               if not created:
