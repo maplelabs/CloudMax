@@ -27,6 +27,17 @@ depends_on: Union[str, Sequence[str], None] = None
 def upgrade() -> None:
     op.execute("UPDATE runbooks SET source_type = 'file' WHERE source_type = 'ai_generated'")
     op.drop_column("runbooks", "is_draft")
+
+    # idx_runbooks_confluence_page_id_unique and idx_runbooks_source_type
+    # (added by 3939584b27df) both have predicates/columns bound to the
+    # runbook_source_type enum. The RENAME + CREATE TYPE + ALTER COLUMN TYPE
+    # sequence below swaps in a brand new enum object, which Postgres cannot
+    # reconcile against those still-existing index definitions (fails with
+    # "operator does not exist: runbook_source_type = runbook_source_type_old").
+    # Drop them first and recreate afterwards against the new type.
+    op.drop_index('idx_runbooks_confluence_page_id_unique', table_name='runbooks')
+    op.drop_index('idx_runbooks_source_type', table_name='runbooks')
+
     op.execute("ALTER TYPE runbook_source_type RENAME TO runbook_source_type_old")
     op.execute(
         "CREATE TYPE runbook_source_type AS ENUM "
@@ -39,6 +50,15 @@ def upgrade() -> None:
     )
     op.execute("ALTER TABLE runbooks ALTER COLUMN source_type SET DEFAULT 'file'")
     op.execute("DROP TYPE runbook_source_type_old")
+
+    op.create_index(
+        'idx_runbooks_confluence_page_id_unique',
+        'runbooks',
+        [sa.literal_column("((source_metadata->>'page_id'))")],
+        unique=True,
+        postgresql_where=sa.text("source_type = 'confluence' AND source_metadata->>'page_id' IS NOT NULL"),
+    )
+    op.create_index('idx_runbooks_source_type', 'runbooks', ['source_type'], unique=False)
 
 
 def downgrade() -> None:
