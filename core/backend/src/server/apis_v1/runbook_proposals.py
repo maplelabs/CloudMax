@@ -162,7 +162,6 @@ async def approve_runbook_proposal(
                 "generated_from_type": "incident",
                 "generated_from_id": str(proposal.source_incident_id or ""),
             },
-            is_draft=False,
             is_active=True,
             service_id=incident.service_id if incident is not None else None,
             embedding=embedding,
@@ -179,7 +178,6 @@ async def approve_runbook_proposal(
         runbook.content = content
         runbook.content_size_bytes = len(content.encode("utf-8"))
         runbook.embedding = embedding
-        runbook.is_draft = False
         runbook.is_active = True
         runbook.needs_review = False
         runbook.review_reason = None

@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from typing import Literal
 
 from pydantic import BaseModel, Field, ValidationError
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -19,6 +19,9 @@ from src.server.models.db import (
     TrackedServiceDBModel,
 )
 from src.server.utilities.embedding_manager import get_embedding_manager_async
+
+
+RUNBOOK_SIMILARITY_THRESHOLD = 0.8
 
 
 class StructuredRCA(BaseModel):
@@ -135,12 +138,12 @@ async def _similar_runbooks(
     embedding: list[float],
     *,
     limit: int = 3,
+    minimum_similarity: float = RUNBOOK_SIMILARITY_THRESHOLD,
 ) -> list[dict]:
     distance = RunbookDBModel.embedding.cosine_distance(embedding)
     stmt = (
         select(RunbookDBModel, distance.label("distance"))
         .where(
-            RunbookDBModel.is_draft.is_(False),
             RunbookDBModel.is_active.is_(True),
             RunbookDBModel.needs_review.is_(False),
             RunbookDBModel.embedding.is_not(None),
@@ -149,7 +152,7 @@ async def _similar_runbooks(
         .limit(limit)
     )
     rows = (await session.execute(stmt)).all()
-    return [
+    matches = [
         {
             "id": row.Runbook.id,
             "title": row.Runbook.title,
@@ -157,6 +160,10 @@ async def _similar_runbooks(
             "similarity_score": max(0.0, min(1.0, 1.0 - float(row.distance))),
         }
         for row in rows
+    ]
+    return [
+        match for match in matches
+        if match["similarity_score"] >= minimum_similarity
     ]
 
 
@@ -379,12 +386,28 @@ async def record_runbook_usage(
 ) -> None:
     from src.server.models.db import RunbookUsageEventDBModel
 
-    session.add(
-        RunbookUsageEventDBModel(
-            runbook_id=runbook_id,
-            incident_id=incident_id,
-            event_type=event_type,
-            actor_user_id=actor_user_id,
-            idempotency_key=idempotency_key,
+    now = datetime.now(timezone.utc)
+    event_insert = insert(RunbookUsageEventDBModel).values(
+        runbook_id=runbook_id,
+        incident_id=incident_id,
+        event_type=event_type,
+        actor_user_id=actor_user_id,
+        idempotency_key=idempotency_key,
+    )
+    if idempotency_key:
+        event_insert = event_insert.on_conflict_do_nothing(
+            index_elements=[RunbookUsageEventDBModel.idempotency_key]
+        )
+    inserted_id = await session.scalar(
+        event_insert.returning(RunbookUsageEventDBModel.id)
+    )
+    if inserted_id is None:
+        return
+    await session.execute(
+        update(RunbookDBModel)
+        .where(RunbookDBModel.id == runbook_id)
+        .values(
+            usage_count=RunbookDBModel.usage_count + 1,
+            last_used_at=now,
         )
     )

@@ -161,6 +161,15 @@ Use the similar incidents and runbooks only as supporting context. Base the
 confidence level on concrete evidence in this incident and whether that evidence
 aligns with verified past incidents; do not claim a match when none was retrieved.
 
+Return only a JSON object with these fields:
+{{
+  "root_cause_summary": "string",
+  "evidence_collected": ["string"],
+  "confidence_level": "High | Medium | Low",
+  "confidence_reasoning": "string",
+  "resolution_steps": ["string"]
+}}
+
 Focus on identifying the FIRST alert (likely root cause) and understanding how the incident cascaded through the system.
 """
 

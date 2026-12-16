@@ -399,7 +399,7 @@ def upgrade() -> None:
         "idx_runbooks_review_queue",
         "runbooks",
         ["needs_review", "updated_at"],
-        postgresql_where=sa.text("is_draft = false AND is_active = true"),
+        postgresql_where=sa.text("is_active = true"),
     )
     op.drop_index("idx_runbooks_embedding_hnsw", table_name="runbooks")
     op.create_index(
@@ -410,7 +410,7 @@ def upgrade() -> None:
         postgresql_with={"m": 16, "ef_construction": 64},
         postgresql_ops={"embedding": "vector_cosine_ops"},
         postgresql_where=sa.text(
-            "embedding IS NOT NULL AND is_draft = false AND is_active = true"
+            "embedding IS NOT NULL AND is_active = true"
         ),
     )
 

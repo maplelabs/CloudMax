@@ -1,96 +1,11 @@
 export interface Runbook {
   id: string;
   name: string;
-  source_type: 'file' | 'confluence' | 'ai_generated';
+  source_type: 'file' | 'confluence';
   created_at: string;
   updated_at: string;
   content_size_bytes: number;
   similarity_score?: number; // Only present in search results
-}
-
-export interface SimilarRunbookMatch {
-  id: string;
-  name: string;
-  source_type: 'file' | 'confluence' | 'ai_generated';
-  is_draft?: boolean;
-  similarity_score: number;
-  content_size_bytes: number;
-  updated_at: string;
-  content_preview: string;
-  content: string;
-  matched_reasons: string[];
-}
-
-export interface DuplicateCheckRequest {
-  title: string;
-  content: string;
-  threshold?: number;
-  exclude_runbook_id?: string;
-  include_drafts?: boolean;
-  use_semantic?: boolean;
-}
-
-export interface DuplicateCheckResponse {
-  has_duplicates: boolean;
-  threshold: number;
-  matches: SimilarRunbookMatch[];
-  suggestion: string | null;
-}
-
-export interface CreateRunbookDraftRequest {
-  title: string;
-  content: string;
-  force_create?: boolean;
-}
-
-export interface MergeRunbookDraftRequest {
-  draft_id?: string;
-  target_runbook_id: string;
-  mode: 'append' | 'replace';
-  title?: string;
-  content?: string;
-}
-
-export interface RunbookDraft {
-  id: string;
-  name: string;
-  created_at: string;
-  updated_at: string;
-  content: string;
-  suggested_matches?: SimilarRunbookMatch[];
-}
-
-export type RunbookDraftsResponse = RunbookDraft[];
-
-export interface RunbookProposal {
-  id: number;
-  proposal_type: 'NEW' | 'UPDATE' | 'REVIEW';
-  status: 'pending' | 'approved' | 'rejected';
-  runbook_id: number | null;
-  source_incident_id: number | null;
-  incident_title: string | null;
-  proposed_title: string;
-  problem_summary: string;
-  proposed_content: string;
-  previous_content: string | null;
-  content_diff: string | null;
-  similarity_score: number | null;
-  change_summary: string | null;
-  review_reason: string | null;
-  base_version_number: number | null;
-  created_at: string;
-}
-
-export interface RunbookVersion {
-  id: number;
-  runbook_id: number;
-  version_number: number;
-  content: string;
-  change_summary: string;
-  created_by: number | null;
-  approved_by: number;
-  approved_at: string;
-  restored_from_version_id: number | null;
 }
 
 
@@ -131,6 +46,37 @@ export interface RunbooksQueryParams {
   page_size?: number;
   search?: string;
   semantic_search?: boolean;
+}
+
+export interface RunbookProposal {
+  id: number;
+  proposal_type: "NEW" | "UPDATE" | "REVIEW";
+  status: "pending" | "approved" | "rejected";
+  runbook_id: number | null;
+  source_incident_id: number | null;
+  incident_title: string | null;
+  proposed_title: string;
+  problem_summary: string;
+  proposed_content: string;
+  previous_content: string | null;
+  content_diff: string | null;
+  similarity_score: number | null;
+  change_summary: string | null;
+  review_reason: string | null;
+  base_version_number: number | null;
+  created_at: string;
+}
+
+export interface RunbookVersion {
+  id: number;
+  runbook_id: number;
+  version_number: number;
+  content: string;
+  change_summary: string;
+  created_by: number | null;
+  approved_by: number;
+  approved_at: string;
+  restored_from_version_id: number | null;
 }
 
 

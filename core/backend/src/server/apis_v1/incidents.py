@@ -1,5 +1,4 @@
 from datetime import datetime, timezone
-from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
@@ -13,6 +12,7 @@ from src.server.models.api.incident_intelligence import (
     IncidentResolveRequest,
     IncidentResponse,
     IncidentTimelineEventResponse,
+    RunbookProposalResponse,
     ServiceDeploymentCreateRequest,
     SimilarIncidentResponse,
     SimilarRunbookResponse,
@@ -20,10 +20,9 @@ from src.server.models.api.incident_intelligence import (
 from src.server.models.db import (
     IncidentDBModel,
     IncidentAlertDBModel,
-    IncidentOutboxEventDBModel,
     IncidentTimelineEventDBModel,
+    RunbookProposalDBModel,
     RunbookDBModel,
-    RunbookUsageEventDBModel,
     ServiceDeploymentDBModel,
     TrackedServiceDBModel,
     UserDBModel,
@@ -32,7 +31,9 @@ from src.server.services.incident_intelligence import (
     embed_text,
     ensure_incident_for_group,
     get_similar_resources_for_incident,
+    record_runbook_usage,
 )
+from src.server.services.runbook_generation import create_runbook_proposal_from_incident
 
 router = APIRouter()
 
@@ -249,18 +250,77 @@ async def resolve_incident(
             occurred_at=now,
         )
     )
-    session.add(
-        IncidentOutboxEventDBModel(
-            incident_id=incident.id,
-            event_key=f"incident:{incident.id}:resolved:{uuid4()}",
-            event_type="incident.resolved_with_verified_rca",
-            payload={"incident_id": incident.id},
-            available_at=now,
-        )
-    )
     await session.commit()
     await session.refresh(incident)
     return await _response_for_incident(session, incident)
+
+
+@router.post(
+    "/{incident_id}/runbook-proposals",
+    response_model=RunbookProposalResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def request_runbook_proposal(
+    incident_id: int,
+    current_user: UserDBModel = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> RunbookProposalResponse:
+    incident = await session.scalar(
+        select(IncidentDBModel)
+        .where(IncidentDBModel.id == incident_id)
+        .with_for_update()
+    )
+    if incident is None:
+        raise HTTPException(status_code=404, detail="Incident not found")
+    if not incident.root_cause_summary:
+        raise HTTPException(
+            status_code=409,
+            detail="A root-cause analysis is required before requesting a runbook",
+        )
+
+    pending = await session.scalar(
+        select(RunbookProposalDBModel.id).where(
+            RunbookProposalDBModel.source_incident_id == incident_id,
+            RunbookProposalDBModel.status == "pending",
+        )
+    )
+    if pending is not None:
+        raise HTTPException(
+            status_code=409,
+            detail="A pending runbook proposal already exists for this incident",
+        )
+
+    proposal = await create_runbook_proposal_from_incident(
+        session,
+        incident_id,
+        created_by=(
+            current_user.id if isinstance(current_user.id, int) else None
+        ),
+    )
+    await session.commit()
+    await session.refresh(proposal)
+    return RunbookProposalResponse(
+        id=proposal.id,
+        proposal_type=proposal.proposal_type,
+        status=proposal.status,
+        runbook_id=proposal.runbook_id,
+        source_incident_id=proposal.source_incident_id,
+        incident_title=incident.title,
+        proposed_title=proposal.proposed_title,
+        problem_summary=proposal.problem_summary,
+        proposed_content=proposal.proposed_content,
+        previous_content=proposal.previous_content,
+        content_diff=proposal.content_diff,
+        similarity_score=(
+            float(proposal.similarity_score)
+            if proposal.similarity_score is not None
+            else None
+        ),
+        change_summary=proposal.change_summary,
+        review_reason=proposal.review_reason,
+        base_version_number=proposal.base_version_number,
+        created_at=proposal.created_at,
+    )
 
 
 @router.post("/{incident_id}/runbooks/{runbook_id}", status_code=status.HTTP_201_CREATED)
@@ -274,22 +334,19 @@ async def link_runbook_to_incident(
     if incident is None:
         raise HTTPException(status_code=404, detail="Incident not found")
     runbook = await session.get(RunbookDBModel, runbook_id)
-    if runbook is None or runbook.is_draft or not runbook.is_active:
+    if runbook is None or not runbook.is_active:
         raise HTTPException(status_code=404, detail="Approved runbook not found")
 
     idempotency_key = f"incident-link:{incident_id}:{runbook_id}"
-    await session.execute(
-        insert(RunbookUsageEventDBModel)
-        .values(
-            runbook_id=runbook_id,
-            incident_id=incident_id,
-            event_type="incident_link",
-            actor_user_id=current_user.id,
-            idempotency_key=idempotency_key,
-        )
-        .on_conflict_do_nothing(
-            index_elements=[RunbookUsageEventDBModel.idempotency_key]
-        )
+    await record_runbook_usage(
+        session,
+        runbook_id=runbook_id,
+        incident_id=incident_id,
+        event_type="incident_link",
+        actor_user_id=(
+            current_user.id if isinstance(current_user.id, int) else None
+        ),
+        idempotency_key=idempotency_key,
     )
     await session.commit()
     return {"status": "linked"}

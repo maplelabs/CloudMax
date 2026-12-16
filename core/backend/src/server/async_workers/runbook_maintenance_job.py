@@ -32,7 +32,6 @@ async def scan_runbooks_for_review_async() -> int:
             RunbookDBModel.service_id == TrackedServiceDBModel.id,
         )
         .where(
-            RunbookDBModel.is_draft.is_(False),
             RunbookDBModel.is_active.is_(True),
             RunbookDBModel.needs_review.is_(False),
             or_(unused, deployment_change),

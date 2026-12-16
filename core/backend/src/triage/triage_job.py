@@ -28,6 +28,7 @@ from src.server.models.db import (
     TriageDBModel,
 )
 from src.server.services.incident_intelligence import (
+    StructuredRCA,
     ensure_incident_for_alert,
     parse_structured_rca,
     structured_rca_prompt_context,
@@ -114,9 +115,7 @@ async def get_repository_from_runbooks(session) -> str | None:
     field in its content is used. This matches the demo setup where runbooks
     include a single repository frontmatter field.
     """
-    result = await session.execute(
-        select(RunbookDBModel.content).where(RunbookDBModel.is_draft.is_(False))
-    )
+    result = await session.execute(select(RunbookDBModel.content))
     for (content,) in result.all():
         repo = _extract_repository_from_runbook_content(content or "")
         if repo:
@@ -196,6 +195,10 @@ async def run_triage_analysis(alert_id: int, triage_id: str):
             alert_prompt += (
                 "\n\nSIMILAR VERIFIED INCIDENTS AND APPROVED RUNBOOKS:\n"
                 f"{structured_rca_prompt_context(similar_incidents, similar_runbooks)}"
+                "\n\nReturn only a JSON object with fields: "
+                "root_cause_summary (string), evidence_collected (string array), "
+                "confidence_level (High, Medium, or Low), confidence_reasoning (string), "
+                "and resolution_steps (string array)."
             )
             if repository:
                 alert_prompt += f"\n\nRepository: {repository}"

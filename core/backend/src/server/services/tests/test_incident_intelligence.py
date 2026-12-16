@@ -3,7 +3,10 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from src.server.services.incident_intelligence import parse_structured_rca
+from src.server.services.incident_intelligence import (
+    _similar_runbooks,
+    parse_structured_rca,
+)
 from src.server.services.runbook_generation import (
     _markdown_from_llm_response,
     create_runbook_proposal_from_incident,
@@ -93,8 +96,8 @@ async def test_proposal_uses_eighty_percent_duplicate_threshold(
 
     incident = SimpleNamespace(
         id=1,
-        status="resolved",
-        rca_verified=True,
+        status="investigating",
+        rca_verified=False,
         root_cause_summary="Connection pool exhausted",
         title="Database unavailable",
         service_name="orders",
@@ -121,3 +124,26 @@ async def test_proposal_uses_eighty_percent_duplicate_threshold(
 
     proposal = session.add.call_args.args[0]
     assert proposal.proposal_type == expected_type
+
+
+@pytest.mark.asyncio
+async def test_similar_runbooks_returns_only_matches_at_or_above_eighty_percent():
+    rows = [
+        SimpleNamespace(
+            Runbook=SimpleNamespace(
+                id=index,
+                title=f"Runbook {index}",
+                content="Runbook content",
+            ),
+            distance=distance,
+        )
+        for index, distance in enumerate((0.19, 0.20, 0.2001), start=1)
+    ]
+    result = MagicMock()
+    result.all.return_value = rows
+    session = SimpleNamespace(execute=AsyncMock(return_value=result))
+
+    matches = await _similar_runbooks(session, [0.1] * 1536)
+
+    assert [match["id"] for match in matches] == [1, 2]
+    assert [match["similarity_score"] for match in matches] == [0.81, 0.8]

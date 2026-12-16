@@ -79,7 +79,7 @@ class Runbook(TimestampMixin, Base):
             postgresql_with={'m': 16, 'ef_construction': 64},
             postgresql_ops={'embedding': 'vector_cosine_ops'},
             postgresql_where=text(
-                "embedding IS NOT NULL AND is_draft = false AND is_active = true"
+                "embedding IS NOT NULL AND is_active = true"
             ),
         ),
         # Index for source type filtering
@@ -91,7 +91,7 @@ class Runbook(TimestampMixin, Base):
             'idx_runbooks_review_queue',
             'needs_review',
             'updated_at',
-            postgresql_where=text("is_draft = false AND is_active = true"),
+            postgresql_where=text("is_active = true"),
         ),
         # Unique index for Confluence page_id (prevents duplicate imports from same page)
         Index(
@@ -110,13 +110,15 @@ class Runbook(TimestampMixin, Base):
 
     # Source tracking
     source_type = Column(
-        Enum('file', 'confluence', 'github', 'google_docs', 'ai_generated', name='runbook_source_type'),
+        Enum(
+            'file', 'confluence', 'github', 'google_docs', 'ai_generated',
+            name='runbook_source_type',
+        ),
         nullable=False,
         server_default='file',
         doc="Source of the runbook content (file, confluence, github, google_docs, etc.)"
     )
 
-    is_draft = Column(Boolean, nullable=False, server_default=text("false"))
     service_id = Column(
         BigInteger,
         ForeignKey("tracked_services.id", ondelete="SET NULL"),

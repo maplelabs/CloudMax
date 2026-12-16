@@ -1,12 +1,12 @@
 import { Card, CardContent } from "../ui/card";
-import { AlertCircle, Loader2, Link2, ShieldCheck } from "lucide-react";
+import { AlertCircle, Loader2, Link2, FilePlus2 } from "lucide-react";
 import { Button } from "../ui/button";
 import { toast } from "sonner";
 import { RootCauseContent } from "../alert-details/RootCauseContent";
 import {
   linkRunbookToIncident,
   useIncidentForAlertGroup,
-  useResolveIncident,
+  useRequestRunbookProposal,
 } from "../../hooks/useIncidents";
 
 interface GroupRootCauseTabProps {
@@ -18,7 +18,7 @@ interface GroupRootCauseTabProps {
 
 export function GroupRootCauseTab({ groupId, rootCause }: GroupRootCauseTabProps) {
   const { data: incident, isLoading, error } = useIncidentForAlertGroup(groupId);
-  const resolveIncident = useResolveIncident();
+  const requestRunbookProposal = useRequestRunbookProposal();
 
   if (!rootCause && !incident && isLoading) {
     return (
@@ -105,31 +105,33 @@ export function GroupRootCauseTab({ groupId, rootCause }: GroupRootCauseTabProps
               <div className="flex items-center justify-between border-t pt-4">
                 <span className="text-sm text-muted-foreground">
                   Status: {incident.status}
-                  {incident.rca_verified ? " · RCA verified" : ""}
                 </span>
-                {incident.status !== "resolved" && incident.rca.root_cause_summary && (
+                {incident.rca.root_cause_summary && (
                   <Button
                     size="sm"
-                    disabled={resolveIncident.isPending}
+                    variant="outline"
+                    disabled={requestRunbookProposal.isPending}
                     onClick={async () => {
                       try {
-                        await resolveIncident.mutateAsync(incident.id);
-                        toast.success("RCA verified; incident resolved");
-                      } catch (resolveError) {
+                        const proposal = await requestRunbookProposal.mutateAsync(incident.id);
+                        toast.success(
+                          `${proposal.proposal_type === "UPDATE" ? "Update" : "New"} runbook proposal sent for review`,
+                        );
+                      } catch (proposalError) {
                         toast.error(
-                          resolveError instanceof Error
-                            ? resolveError.message
-                            : "Failed to resolve incident",
+                          proposalError instanceof Error
+                            ? proposalError.message
+                            : "Failed to request runbook proposal",
                         );
                       }
                     }}
                   >
-                    {resolveIncident.isPending ? (
+                    {requestRunbookProposal.isPending ? (
                       <Loader2 className="mr-2 h-4 w-4 animate-spin" />
                     ) : (
-                      <ShieldCheck className="mr-2 h-4 w-4" />
+                      <FilePlus2 className="mr-2 h-4 w-4" />
                     )}
-                    Verify RCA &amp; Resolve
+                    Generate runbook proposal
                   </Button>
                 )}
               </div>

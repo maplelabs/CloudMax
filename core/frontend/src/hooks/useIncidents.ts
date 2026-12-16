@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { isAxiosError } from "axios";
 import apiClient from "../service/api";
+import type { RunbookProposal } from "../types/runbooks";
 
 export interface SimilarIncident {
   id: number;
@@ -120,6 +121,26 @@ export const useResolveIncident = () => {
       queryClient.invalidateQueries({
         queryKey: ["incident-for-alert"],
       });
+    },
+  });
+};
+
+export const useRequestRunbookProposal = () => {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (incidentId: number) => {
+      const response = await apiClient.post(
+        `/incidents/${incidentId}/runbook-proposals`,
+      );
+      return response.data as RunbookProposal;
+    },
+    onSuccess: (proposal) => {
+      queryClient.invalidateQueries({ queryKey: ["runbook-proposals"] });
+      if (proposal.source_incident_id !== null) {
+        queryClient.invalidateQueries({
+          queryKey: ["incident", proposal.source_incident_id],
+        });
+      }
     },
   });
 };

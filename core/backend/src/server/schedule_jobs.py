@@ -269,12 +269,9 @@ async def schedule_stuck_group_cleanup_job():
 
 
 async def schedule_incident_intelligence_jobs():
-    """Schedule outbox processing and daily stale-runbook review scans."""
+    """Schedule the daily stale-runbook review scan."""
     from src.server.async_workers.runbook_maintenance_job import (
         scan_runbooks_for_review,
-    )
-    from src.server.async_workers.runbook_proposal_job import (
-        enqueue_pending_incident_outbox_events,
     )
 
     scheduler = get_scheduler(get_triage_queue_name())
@@ -287,12 +284,6 @@ async def schedule_incident_intelligence_jobs():
             scheduler.cancel(job)
 
     now = datetime.now(timezone.utc)
-    outbox_job = scheduler.schedule(
-        scheduled_time=now,
-        func=enqueue_pending_incident_outbox_events,
-        interval=60,
-        repeat=None,
-    )
     review_job = scheduler.schedule(
         scheduled_time=now,
         func=scan_runbooks_for_review,
@@ -300,11 +291,10 @@ async def schedule_incident_intelligence_jobs():
         repeat=None,
     )
     logger.info(
-        "Scheduled incident outbox (%s) and runbook review scan (%s)",
-        outbox_job.id,
+        "Scheduled runbook review scan (%s)",
         review_job.id,
     )
-    return outbox_job.id, review_job.id
+    return review_job.id
 
 
 async def main_async():
