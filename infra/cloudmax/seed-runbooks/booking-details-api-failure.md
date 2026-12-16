@@ -2,8 +2,8 @@
 
 ## Alert Overview
 
-**Alert Condition:** `sum by (instance, job, namespace, pod) (rate(nginx_http_response_count_total{status=~"5.."}[5m])) > 0.5`
-**Threshold:** Sustained 5xx rate above 0.5 req/s for a single instance/pod
+**Alert Condition:** `sum by (instance, job, path) (increase(nginx_http_response_count_total{status=~"5.."}[5m])) > 0`
+**Threshold:** Any 5xx occurrence in the 5m window for a given endpoint path
 **Severity:** Critical
 **Impact:** API callers (hotel reservation app) receiving 5xx errors on one or more endpoints.
 
@@ -19,11 +19,15 @@ plus Code Triage Agent when a genuine application exception is found.
 
 **Query (Prometheus, via Grafana):**
 ```
-sum by (instance, job, namespace, pod) (rate(nginx_http_response_count_total{status=~"5.."}[5m]))
+sum by (instance, job, path) (increase(nginx_http_response_count_total{status=~"5.."}[5m]))
 ```
-Check the `nginx Performance Dashboard` in the `Hotel Monitoring` folder for
-the same breakdown visually. Note which service's requests are failing
-(e.g. `booking-service`, `search-service`).
+Note: this metric does NOT carry `namespace`/`pod` labels in this Docker
+Compose environment (no Kubernetes) -- group by `path` instead, e.g.
+`/api/bookings/<id>/details` or `/api/search`. Infer the failing backend
+service from the path itself (e.g. a `/api/bookings/...` path points to
+`booking-service`, `/api/search` points to `search-service`). Check the
+`nginx Performance Dashboard` in the `Hotel Monitoring` folder for the same
+breakdown visually.
 
 ### Step 2: Pull Application Logs for the Failing Service
 
