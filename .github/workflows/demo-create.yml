@@ -117,21 +117,47 @@
 # true. This workflow always uses that Terraform default -- no per-run size
 # override input.
 #
-# Image tags: always :latest for every component (CloudMax's own 5 images,
-# the hotel app's 7, and fault-injector's 4) -- no per-run tag override
-# input. CloudMax's images don't yet have a :verified-style promotion gate
-# published to ACR (see IMG-01), so :latest is the only tag guaranteed to
-# exist; the hotel app/fault-injector pipelines never had one either.
+# Image tag and public IP are both resolved automatically from the
+# dispatching branch (github.ref) -- not per-run inputs -- by the "Resolve
+# branch-based image tag and public IP" step below:
+#   - Dispatched from main:    image_tag=latest,          public_ip_name=cloudmax-vm-ip
+#   - Dispatched from any other branch: image_tag=sha-<12-char-commit-sha-of-that-branch's-HEAD>, public_ip_name="" (fresh per-demo IP)
+# This means ANY run from main always ties to the one shared static IP and
+# always deploys :latest, regardless of what demo_name is typed -- and ANY
+# run from a feature branch always gets its own isolated IP and deploys
+# that exact commit's own images, regardless of demo_name. Scoped to
+# CloudMax's own 5 images only (backend, frontend, code-triage-agent,
+# diagnostic-mcp-server, mcp-nginx) -- the hotel app's 7 images and
+# fault-injector's 4 still always use :latest; those are rarely touched by
+# feature work.
 #
-# Public IP: the demo VM binds a pre-reserved, fixed static IP ("cloudmax-vm-ip",
-# 135.232.101.211 at the time this was set) by default -- see
-# variables.tf's public_ip_name comment. This is required because the hotel
-# app's frontend has that address hardcoded at build time as its backend API
-# URL; it is never created or destroyed by Terraform (referenced via a data
-# source only), so demo-destroy.yml's `terraform destroy` never deletes it.
-# This also means only one demo can use the default configuration at a time
-# (one public IP, one NIC); override TF_VAR_public_ip_name to "" (or a
-# different pre-existing IP name) to run additional demos concurrently.
+# Feature-branch prerequisite: image-build-push.yml must have already run
+# for that branch's exact HEAD commit (workflow_dispatch it manually, or
+# just wait for its own push-triggered run) -- it is the only thing that
+# publishes the sha-<commit> tag this workflow will then try to pull. See
+# that workflow's header: it already never overwrites :latest except on
+# actual pushes to main, so a feature branch's build can never affect what
+# a main-branch run of this workflow deploys.
+#
+# Public IP mechanics: "cloudmax-vm-ip" (135.232.101.211 at the time this
+# was set) is a pre-reserved, fixed static IP -- see variables.tf's
+# public_ip_name comment. This is required because the hotel app's frontend
+# has that address hardcoded at build time as its backend API URL; it is
+# never created or destroyed by Terraform (referenced via a data source
+# only), so demo-destroy.yml's `terraform destroy` never deletes it. Only
+# one demo can use it at a time (one public IP, one NIC) -- which is why
+# every non-main run gets its own fresh IP instead (named
+# "demo-<demo_name>-pip").
+#
+# Protected main demo (structural, no repo variable to configure): the
+# stable/stakeholder-facing demo is, by construction, the only demo ever
+# created with public_ip_name="cloudmax-vm-ip" (the branch-based resolution
+# below only produces that value when dispatched from main). If a
+# demo_name's EXISTING VM is already tagged as bound to that shared IP,
+# creating/updating it from any other branch is refused -- prevents a
+# feature branch from accidentally overwriting the stable demo's Terraform
+# state, independent of, and in addition to, the branch-based image/IP
+# resolution itself. No-op for a demo_name that doesn't exist yet.
 
 name: Create Demo Environment
 
@@ -177,12 +203,43 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Resolve branch-based image tag and public IP
+        id: branch_config
+        run: |
+          # Purely a function of the dispatching branch -- see this
+          # workflow's header comment. demo_name plays no part in this
+          # decision.
+          if [ "${{ github.ref }}" = "refs/heads/main" ]; then
+            echo "image_tag=latest" >> "$GITHUB_OUTPUT"
+            echo "public_ip_name=cloudmax-vm-ip" >> "$GITHUB_OUTPUT"
+          else
+            SHORT_SHA="${GITHUB_SHA::12}"
+            echo "image_tag=sha-${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+            echo "public_ip_name=" >> "$GITHUB_OUTPUT"
+            echo "::notice::Non-main branch detected -- deploying sha-${SHORT_SHA} on a fresh per-demo IP. This requires image-build-push.yml to have already published that tag for this exact commit."
+          fi
+
       - name: Azure login (OIDC)
         uses: azure/login@v2
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Guard the protected main demo
+        if: ${{ github.ref != 'refs/heads/main' }}
+        env:
+          DEMO_RESOURCE_GROUP: ${{ vars.DEMO_RESOURCE_GROUP }}
+        run: |
+          set -euo pipefail
+          EXISTING_IP_NAME=$(az vm list \
+            --resource-group "$DEMO_RESOURCE_GROUP" \
+            --query "[?tags.\"demo-name\"=='${{ inputs.demo_name }}'].tags.\"public-ip-name\" | [0]" \
+            -o tsv)
+          if [ "$EXISTING_IP_NAME" = "cloudmax-vm-ip" ]; then
+            echo "::error::demo_name '${{ inputs.demo_name }}' already exists and is bound to the protected shared IP 'cloudmax-vm-ip' (the stable demo) -- it can only be created/updated from main (dispatched ref was '${{ github.ref }}')."
+            exit 1
+          fi
 
       - name: Set up Terraform
         uses: hashicorp/setup-terraform@v3
@@ -263,6 +320,7 @@ jobs:
           TF_VAR_os_disk_snapshot_id: ${{ steps.snapshots.outputs.os_snapshot_id }}
           TF_VAR_data_disk_snapshot_id: ${{ steps.snapshots.outputs.data_snapshot_id }}
           TF_VAR_admin_ssh_public_key: ${{ vars.DEMO_ADMIN_SSH_PUBLIC_KEY }}
+          TF_VAR_public_ip_name: ${{ steps.branch_config.outputs.public_ip_name }}
         run: |
           # TF_VAR_os_disk_snapshot_id / TF_VAR_data_disk_snapshot_id (set in
           # this step's env above) are picked up by Terraform automatically --
@@ -327,7 +385,7 @@ jobs:
           OUTPUT=$(az vm run-command invoke \
             --ids "$VM_ID" \
             --command-id RunShellScript \
-            --parameters "${DEPLOY_TOKEN}" "${GITHUB_SHA}" "${{ vars.DEMO_KEY_VAULT_ID }}" "${LLM_API_KEY_SECRET}" "${CODE_TRIAGE_GITHUB_TOKEN_SECRET}" \
+            --parameters "${DEPLOY_TOKEN}" "${GITHUB_SHA}" "${{ vars.DEMO_KEY_VAULT_ID }}" "${LLM_API_KEY_SECRET}" "${CODE_TRIAGE_GITHUB_TOKEN_SECRET}" "${{ steps.branch_config.outputs.image_tag }}" \
             --scripts '
               # NOTE: this runs via az vm run-command RunShellScript, which
               # invokes /bin/sh -- Ubuntu defaults /bin/sh to dash, which
@@ -344,6 +402,7 @@ jobs:
               KEY_VAULT_ID_ARG="$3"
               LLM_API_KEY_ARG="$4"
               CODE_TRIAGE_GITHUB_TOKEN_ARG="$5"
+              IMAGE_TAG_ARG="$6"
 
               # terraform apply only waits for the VM *resource* to report
               # provisioned -- the bootstrap cloud-init (installing docker,
@@ -405,7 +464,7 @@ jobs:
               export REDIS_QUEUE_AUTH=$(az keyvault secret show --vault-name "$KV_NAME" --name redis-queue-auth --query value -o tsv)
               export IMAGE_REGISTRY="ghcr.io/maplelabs"
               export IMAGE_NAMESPACE="${{ vars.IMAGE_NAMESPACE }}"
-              export IMAGE_TAG="latest"
+              export IMAGE_TAG="${IMAGE_TAG_ARG}"
 
               # code-triage-agent credentials -- from GitHub Actions repo
               # secrets (not Key Vault), passed in above as run-command

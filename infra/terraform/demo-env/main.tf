@@ -17,6 +17,15 @@ locals {
     managed-by = "terraform"
     component  = "cloudmax-demo-env"
     demo-name  = var.demo_name
+    # Structural main-demo protection signal (see demo-cleanup-idle.yml and
+    # demo-create.yml/demo-destroy.yml's guard steps): the stable/
+    # stakeholder-facing demo is, by construction, the ONLY demo that ever
+    # binds the shared "cloudmax-vm-ip" (dispatching from main is the only
+    # path that resolves public_ip_name to that value -- every other branch
+    # always gets a fresh per-demo IP). Tagging the VM with which IP it
+    # actually uses lets callers identify "is this the main demo?" from the
+    # live resource itself, with no separate repo variable to keep in sync.
+    public-ip-name = var.public_ip_name
   })
 
   # Bootstrap vs. steady-state: restore from snapshot if one was supplied,
