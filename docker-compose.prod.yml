@@ -255,6 +255,18 @@ services:
       - OPA_URL=http://opa:8181
       - SKIP_KAFKA_CHECK=true
       - MTLS_ENABLED=${MCP_MTLS_ENABLED:-false}
+      # Without this, settings.py's postgres_host default ("localhost")
+      # silently points the db.checkWriteLocks / db.checkConnections tools
+      # at nothing -- this container has no local Postgres, the real one
+      # is hotel_postgres on hotel_hotel_network (bridged in by
+      # demo-create.yml's hotel-app deploy step specifically so this
+      # container can reach it by name). Confirmed live: user/password/
+      # database defaults already match hotel_postgres's actual creds --
+      # host was the only missing piece, and its absence was silently
+      # turning every postgres-lock-related triage into "unable to
+      # determine root cause" (tool error swallowed into the LLM's
+      # reasoning rather than surfaced as an infra misconfiguration).
+      - POSTGRES_HOST=hotel_postgres
     depends_on:
       opa:
         condition: service_started
