@@ -8,6 +8,11 @@
 # `demo` GitHub Environment for the same reason as demo-create.yml (OIDC
 # subject becomes `repo:<org>/<repo>:environment:demo`, independent of the
 # dispatching branch/ref) -- see that workflow's header comment for details.
+#
+# Protected demo name: MAIN_DEMO_NAME (repo variable) names the one demo_name
+# reserved for the stable/stakeholder-facing demo -- destroying it is
+# refused unless dispatched from main, mirroring demo-create.yml's guard.
+# Leave MAIN_DEMO_NAME unset to disable this check.
 
 name: Destroy Demo Environment
 
@@ -35,6 +40,14 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Guard the protected main demo name
+        if: ${{ vars.MAIN_DEMO_NAME != '' && inputs.demo_name == vars.MAIN_DEMO_NAME }}
+        run: |
+          if [ "${{ github.ref }}" != "refs/heads/main" ]; then
+            echo "::error::demo_name '${{ inputs.demo_name }}' is reserved for the stable demo (MAIN_DEMO_NAME) and can only be destroyed from main (dispatched ref was '${{ github.ref }}')."
+            exit 1
+          fi
 
       - name: Azure login (OIDC)
         uses: azure/login@v2

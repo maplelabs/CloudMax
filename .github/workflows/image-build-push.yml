@@ -7,13 +7,22 @@
 # publish permissions; this workflow only ever runs against code already
 # merged into main (push event, not pull_request).
 #
-# Tagging policy (decided in IMG-01.1):
-#   - sha-<gitsha>  : immutable, always pushed, uniquely identifies this build
-#   - latest        : moving tag, "most recently built" (NOT "known good")
-# There is no release-tag gate and no semantic-version tag here; the single
-# downstream consumer (DEMO-01's ephemeral demo environment) selects images
-# by sha-<gitsha> or by the :verified tag, which DEMO-01.7's health-check
-# workflow promotes separately after this pipeline has already published.
+# Tagging policy (decided in IMG-01.1, updated for feature-branch demo envs):
+#   - sha-<gitsha>  : immutable, always pushed regardless of trigger/branch,
+#                     uniquely identifies this build
+#   - latest        : moving tag, "most recently built on main" (NOT "known
+#                     good") -- only ever pushed when github.ref is actually
+#                     refs/heads/main. A workflow_dispatch run against any
+#                     other branch (e.g. a developer building their feature
+#                     branch on demand) pushes sha-<gitsha> only, never
+#                     touching :latest -- otherwise it would silently become
+#                     what the main demo environment pulls next.
+# There is no release-tag gate and no semantic-version tag here; the main
+# demo environment selects images by sha-<gitsha> or by :latest (via
+# demo-create.yml's image_tag input), or by the :verified tag which
+# DEMO-01.7's health-check workflow promotes separately after this pipeline
+# has already published. Feature-branch demo environments should always use
+# an explicit sha-<gitsha> from this workflow's own output.
 #
 # Authentication: the job's own short-lived GITHUB_TOKEN, via the
 # `packages: write` permission below. No registry password/secret is
@@ -106,13 +115,35 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
+      - name: Resolve tag list
+        id: tags
+        run: |
+          # :latest is a shared, mutable tag the main demo environment pulls
+          # by default -- only a real push to main may ever move it. A
+          # workflow_dispatch run against any other branch (e.g. a developer
+          # manually building their feature branch) must never overwrite it,
+          # or the next main-demo recreate would silently pull untested
+          # feature-branch code. sha-<commit> is always pushed either way --
+          # unique per commit, safe to use explicitly (see demo-create.yml's
+          # image_tag input) regardless of branch.
+          REPO="${{ steps.meta.outputs.image_repo }}"
+          SHA_TAG="${REPO}:sha-${{ steps.meta.outputs.short_sha }}"
+          if [ "${{ github.ref }}" = "refs/heads/main" ]; then
+            TAGS="$(printf '%s\n%s' "$SHA_TAG" "${REPO}:latest")"
+          else
+            TAGS="$SHA_TAG"
+          fi
+          {
+            echo "tags<<EOF"
+            echo "$TAGS"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Build and push ${{ matrix.component.name }}
         uses: docker/build-push-action@v6
         with:
           context: ${{ matrix.component.context }}
           file: ${{ matrix.component.dockerfile }}
           push: true
-          tags: |
-            ${{ steps.meta.outputs.image_repo }}:sha-${{ steps.meta.outputs.short_sha }}
-            ${{ steps.meta.outputs.image_repo }}:latest
+          tags: ${{ steps.tags.outputs.tags }}
           provenance: false

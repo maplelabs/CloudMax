@@ -117,21 +117,33 @@
 # true. This workflow always uses that Terraform default -- no per-run size
 # override input.
 #
-# Image tags: always :latest for every component (CloudMax's own 5 images,
-# the hotel app's 7, and fault-injector's 4) -- no per-run tag override
-# input. CloudMax's images don't yet have a :verified-style promotion gate
-# published to ACR (see IMG-01), so :latest is the only tag guaranteed to
-# exist; the hotel app/fault-injector pipelines never had one either.
+# Image tags: CloudMax's own 5 images (backend, frontend, code-triage-agent,
+# diagnostic-mcp-server, mcp-nginx) are controlled by the image_tag input
+# below (default :latest, unchanged behavior for the main demo). This lets
+# feature-branch environments pull their own sha-<commit> image instead of
+# the shared :latest tag -- see image-build-push.yml, which only overwrites
+# :latest on actual pushes to main (never on workflow_dispatch from other
+# branches), so feature-branch builds can never clobber what the main demo
+# pulls. The hotel app's 7 images and fault-injector's 4 still always use
+# :latest (unchanged) -- those are rarely touched by feature work; widen
+# this the same way if that ever changes.
 #
-# Public IP: the demo VM binds a pre-reserved, fixed static IP ("cloudmax-vm-ip",
-# 135.232.101.211 at the time this was set) by default -- see
+# Public IP: by default the demo VM binds a pre-reserved, fixed static IP
+# ("cloudmax-vm-ip", 135.232.101.211 at the time this was set) -- see
 # variables.tf's public_ip_name comment. This is required because the hotel
 # app's frontend has that address hardcoded at build time as its backend API
 # URL; it is never created or destroyed by Terraform (referenced via a data
 # source only), so demo-destroy.yml's `terraform destroy` never deletes it.
-# This also means only one demo can use the default configuration at a time
-# (one public IP, one NIC); override TF_VAR_public_ip_name to "" (or a
-# different pre-existing IP name) to run additional demos concurrently.
+# Only one demo can use that default IP at a time (one public IP, one NIC)
+# -- set the public_ip_name input to "" for any additional concurrent demo
+# (e.g. a feature-branch environment) to get Terraform to provision a fresh
+# per-demo static IP instead (named "demo-<demo_name>-pip").
+#
+# Protected demo name: MAIN_DEMO_NAME (repo variable) names the one demo_name
+# reserved for the stable/stakeholder-facing demo. Creating or destroying
+# that demo_name is refused unless dispatched from main -- prevents a
+# feature branch from accidentally overwriting or tearing down the stable
+# demo's Terraform state. Leave MAIN_DEMO_NAME unset to disable this check.
 
 name: Create Demo Environment
 
@@ -152,6 +164,16 @@ on:
         required: false
         type: boolean
         default: true
+      image_tag:
+        description: "GHCR tag for CloudMax's own 5 images (backend, frontend, code-triage-agent, diagnostic-mcp-server, mcp-nginx). Default 'latest' for the main demo; feature-branch environments should pass 'sha-<12-char-commit-sha>' from image-build-push.yml's own run so they never depend on the shared, main-only :latest tag."
+        required: false
+        type: string
+        default: "latest"
+      public_ip_name:
+        description: "Name of an existing static Public IP to bind (default: the shared 'cloudmax-vm-ip', 135.232.101.211 -- only one demo can use it at a time). Pass an empty string for any additional concurrent demo (e.g. a feature-branch environment) to have Terraform provision a fresh per-demo static IP instead."
+        required: false
+        type: string
+        default: "cloudmax-vm-ip"
 
 # Least-privilege: read-only repo access, plus the OIDC id-token needed for
 # Azure login (VM provisioning/control). packages: read lets this job's own
@@ -176,6 +198,14 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Guard the protected main demo name
+        if: ${{ vars.MAIN_DEMO_NAME != '' && inputs.demo_name == vars.MAIN_DEMO_NAME }}
+        run: |
+          if [ "${{ github.ref }}" != "refs/heads/main" ]; then
+            echo "::error::demo_name '${{ inputs.demo_name }}' is reserved for the stable demo (MAIN_DEMO_NAME) and can only be created/updated from main (dispatched ref was '${{ github.ref }}')."
+            exit 1
+          fi
 
       - name: Azure login (OIDC)
         uses: azure/login@v2
@@ -263,6 +293,7 @@ jobs:
           TF_VAR_os_disk_snapshot_id: ${{ steps.snapshots.outputs.os_snapshot_id }}
           TF_VAR_data_disk_snapshot_id: ${{ steps.snapshots.outputs.data_snapshot_id }}
           TF_VAR_admin_ssh_public_key: ${{ vars.DEMO_ADMIN_SSH_PUBLIC_KEY }}
+          TF_VAR_public_ip_name: ${{ inputs.public_ip_name }}
         run: |
           # TF_VAR_os_disk_snapshot_id / TF_VAR_data_disk_snapshot_id (set in
           # this step's env above) are picked up by Terraform automatically --
@@ -327,7 +358,7 @@ jobs:
           OUTPUT=$(az vm run-command invoke \
             --ids "$VM_ID" \
             --command-id RunShellScript \
-            --parameters "${DEPLOY_TOKEN}" "${GITHUB_SHA}" "${{ vars.DEMO_KEY_VAULT_ID }}" "${LLM_API_KEY_SECRET}" "${CODE_TRIAGE_GITHUB_TOKEN_SECRET}" \
+            --parameters "${DEPLOY_TOKEN}" "${GITHUB_SHA}" "${{ vars.DEMO_KEY_VAULT_ID }}" "${LLM_API_KEY_SECRET}" "${CODE_TRIAGE_GITHUB_TOKEN_SECRET}" "${{ inputs.image_tag }}" \
             --scripts '
               # NOTE: this runs via az vm run-command RunShellScript, which
               # invokes /bin/sh -- Ubuntu defaults /bin/sh to dash, which
@@ -344,6 +375,7 @@ jobs:
               KEY_VAULT_ID_ARG="$3"
               LLM_API_KEY_ARG="$4"
               CODE_TRIAGE_GITHUB_TOKEN_ARG="$5"
+              IMAGE_TAG_ARG="$6"
 
               # terraform apply only waits for the VM *resource* to report
               # provisioned -- the bootstrap cloud-init (installing docker,
@@ -405,7 +437,7 @@ jobs:
               export REDIS_QUEUE_AUTH=$(az keyvault secret show --vault-name "$KV_NAME" --name redis-queue-auth --query value -o tsv)
               export IMAGE_REGISTRY="ghcr.io/maplelabs"
               export IMAGE_NAMESPACE="${{ vars.IMAGE_NAMESPACE }}"
-              export IMAGE_TAG="latest"
+              export IMAGE_TAG="${IMAGE_TAG_ARG}"
 
               # code-triage-agent credentials -- from GitHub Actions repo
               # secrets (not Key Vault), passed in above as run-command

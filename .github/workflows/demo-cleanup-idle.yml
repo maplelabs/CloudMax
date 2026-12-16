@@ -1,0 +1,130 @@
+# Safety net for feature-branch demo environments created via demo-create.yml
+# with a demo_name that is NOT the protected MAIN_DEMO_NAME (e.g.
+# "dev-my-branch"). Those are meant to be ephemeral -- created at the start
+# of a work session, destroyed at the end -- but a forgotten/abandoned one
+# left running racks up real VM cost with nobody using it (the exact
+# "silent cost leak" pattern already seen with the decommissioned ACR
+# instance and stale Container Registry spend).
+#
+# Runs on a schedule, finds every demo VM (tag component=cloudmax-demo-env,
+# managed-by=terraform) in DEMO_RESOURCE_GROUP whose demo-name tag is not
+# MAIN_DEMO_NAME and whose age exceeds IDLE_HOURS_THRESHOLD (repo variable,
+# default 12), and dispatches demo-destroy.yml for each one found. Never
+# touches MAIN_DEMO_NAME regardless of age -- that one is expected to run
+# long-term.
+#
+# Also runnable on-demand via workflow_dispatch (e.g. to test the detection
+# logic without waiting for the schedule, or to force an immediate sweep).
+
+name: Cleanup Idle Demo Environments
+
+on:
+  schedule:
+    # Every 4 hours. Cheap to run often -- it only lists VMs and compares
+    # timestamps; actual destroys only happen for VMs past the threshold.
+    - cron: "0 */4 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "List what would be destroyed without actually dispatching demo-destroy.yml."
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  id-token: 'write'
+  actions: write
+
+jobs:
+  sweep:
+    name: Find and destroy idle demo environments
+    runs-on: ubuntu-latest
+    environment: demo
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Azure login (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Find and destroy idle demo VMs
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DEMO_RESOURCE_GROUP: ${{ vars.DEMO_RESOURCE_GROUP }}
+          MAIN_DEMO_NAME: ${{ vars.MAIN_DEMO_NAME }}
+          IDLE_HOURS_THRESHOLD: ${{ vars.IDLE_HOURS_THRESHOLD || '12' }}
+          DRY_RUN: ${{ inputs.dry_run || 'false' }}
+        run: |
+          set -euo pipefail
+
+          echo "Scanning resource group '$DEMO_RESOURCE_GROUP' for demo VMs older than ${IDLE_HOURS_THRESHOLD}h..."
+
+          NOW_EPOCH=$(date -u +%s)
+          THRESHOLD_SECONDS=$(( IDLE_HOURS_THRESHOLD * 3600 ))
+
+          # az vm list-d gives createdTime on the VM resource itself (not the
+          # underlying disks, which may be older due to snapshot restore --
+          # the VM resource's own creation time is what actually reflects
+          # "how long has this specific VM instance been running").
+          az vm list \
+            --resource-group "$DEMO_RESOURCE_GROUP" \
+            --query "[?tags.\"component\"=='cloudmax-demo-env' && tags.\"managed-by\"=='terraform'].{name:name, demoName:tags.\"demo-name\", timeCreated:timeCreated}" \
+            -o json > /tmp/demo_vms.json
+
+          COUNT=$(python3 -c "import json; print(len(json.load(open('/tmp/demo_vms.json'))))")
+          echo "Found $COUNT demo VM(s) total."
+
+          python3 - "$MAIN_DEMO_NAME" "$THRESHOLD_SECONDS" "$NOW_EPOCH" <<'PYEOF'
+          import json, sys, datetime
+
+          main_demo_name, threshold_seconds, now_epoch = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+          vms = json.load(open("/tmp/demo_vms.json"))
+
+          stale = []
+          for vm in vms:
+              demo_name = vm.get("demoName")
+              if not demo_name:
+                  continue
+              if main_demo_name and demo_name == main_demo_name:
+                  print(f"Skipping '{demo_name}' -- protected MAIN_DEMO_NAME.")
+                  continue
+              created = vm.get("timeCreated")
+              if not created:
+                  print(f"Skipping '{demo_name}' -- no timeCreated available.")
+                  continue
+              created_epoch = int(datetime.datetime.fromisoformat(created.replace("Z", "+00:00")).timestamp())
+              age_seconds = now_epoch - created_epoch
+              age_hours = age_seconds / 3600
+              if age_seconds >= threshold_seconds:
+                  print(f"STALE: '{demo_name}' is {age_hours:.1f}h old (threshold {threshold_seconds/3600:.0f}h).")
+                  stale.append(demo_name)
+              else:
+                  print(f"OK: '{demo_name}' is {age_hours:.1f}h old, under threshold.")
+
+          with open("/tmp/stale_demo_names.txt", "w") as f:
+              f.write("\n".join(stale))
+          PYEOF
+
+          if [ ! -s /tmp/stale_demo_names.txt ]; then
+            echo "No idle demo environments found. Nothing to do."
+            exit 0
+          fi
+
+          echo "--- Idle environments to destroy ---"
+          cat /tmp/stale_demo_names.txt
+
+          if [ "$DRY_RUN" = "true" ]; then
+            echo "dry_run=true -- not dispatching demo-destroy.yml."
+            exit 0
+          fi
+
+          while IFS= read -r demo_name; do
+            [ -z "$demo_name" ] && continue
+            echo "Dispatching demo-destroy.yml for '$demo_name'..."
+            gh workflow run demo-destroy.yml --ref main -f demo_name="$demo_name"
+          done < /tmp/stale_demo_names.txt
