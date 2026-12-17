@@ -178,6 +178,16 @@ on:
         required: false
         type: boolean
         default: true
+      hotel_image_tag:
+        description: "Tag of the hotel-* GHCR images to deploy (image-build-push-hotel.yml). Defaults to latest (built from fault-injector's master). Use a sha-<gitsha> tag to deploy a feature-branch build of maplelabs/fault-injector instead."
+        required: false
+        type: string
+        default: "latest"
+      fault_injector_image_tag:
+        description: "Tag of the fault-injector-* GHCR images to deploy (image-build-push-hotel.yml). Defaults to latest (built from fault-injector's master). Use a sha-<gitsha> tag to deploy a feature-branch build of maplelabs/fault-injector instead."
+        required: false
+        type: string
+        default: "latest"
 
 # Least-privilege: read-only repo access, plus the OIDC id-token needed for
 # Azure login (VM provisioning/control). packages: read lets this job's own
@@ -700,7 +710,7 @@ jobs:
           OUTPUT=$(az vm run-command invoke \
             --ids "$VM_ID" \
             --command-id RunShellScript \
-            --parameters "${{ secrets.GITHUB_TOKEN }}" "${{ vars.IMAGE_NAMESPACE }}" "latest" "${{ steps.target.outputs.public_ip }}" \
+            --parameters "${{ secrets.GITHUB_TOKEN }}" "${{ vars.IMAGE_NAMESPACE }}" "${{ inputs.hotel_image_tag }}" "${{ steps.target.outputs.public_ip }}" \
             --scripts '
               set -eu
               GITHUB_TOKEN_ARG="$1"
@@ -902,7 +912,7 @@ jobs:
           OUTPUT=$(az vm run-command invoke \
             --ids "$VM_ID" \
             --command-id RunShellScript \
-            --parameters "${{ secrets.GITHUB_TOKEN }}" "${{ vars.IMAGE_NAMESPACE }}" "latest" \
+            --parameters "${{ secrets.GITHUB_TOKEN }}" "${{ vars.IMAGE_NAMESPACE }}" "${{ inputs.fault_injector_image_tag }}" \
             --scripts '
               set -eu
               GITHUB_TOKEN_ARG="$1"
@@ -994,7 +1004,7 @@ jobs:
           az vm run-command invoke \
             --ids "$VM_ID" \
             --command-id RunShellScript \
-            --parameters "${{ secrets.GITHUB_TOKEN }}" "${{ vars.IMAGE_NAMESPACE }}" "latest" "${{ steps.target.outputs.public_ip }}" \
+            --parameters "${{ secrets.GITHUB_TOKEN }}" "${{ vars.IMAGE_NAMESPACE }}" "${{ inputs.hotel_image_tag }}" "${{ steps.target.outputs.public_ip }}" \
             --scripts '
               set -eu
               GITHUB_TOKEN_ARG="$1"
