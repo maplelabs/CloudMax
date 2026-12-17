@@ -3,13 +3,17 @@ import apiClient from "../service/api";
 
 // Types for Alert Group Details
 export interface AlertGroupDetail {
-  id: number;
+  id: string;
   group_name: string;
+  alert_count: number;
   severity: "P1" | "P2" | "P3";
   triage_status: string;
   status: string;
-  grouping_confidence: number;
-  grouping_reasoning: string;
+  grouping_confidence?: number | null;
+  grouping_reasoning?: string | null;
+  tokens_used?: number | null;
+  price_usd?: number | null;
+  processing_time_sec?: number | null;
   thread_id?: string;
   created_at: string;
   updated_at: string;
@@ -17,6 +21,7 @@ export interface AlertGroupDetail {
     id: number;
     alert_name: string;
     severity: string;
+    alert_status: string;
     alert_source: string;
     created_at: string;
   }>;
@@ -44,12 +49,20 @@ export interface GroupEvaluation {
     score_percent: number;
     description: string;
   }>;
+  status?: string;
 }
 
 // Fetch functions
 export const fetchAlertGroupById = async (id: string): Promise<AlertGroupDetail> => {
   const response = await apiClient.get(`/alert-groups/${id}`);
-  return response.data;
+  const group = response.data;
+  return {
+    ...group,
+    alerts: group.alerts.map((alert: { id: string | number }) => ({
+      ...alert,
+      id: Number(alert.id),
+    })),
+  };
 };
 
 export const fetchGroupTriage = async (groupId: string): Promise<TriageJourney> => {

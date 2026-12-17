@@ -22,6 +22,10 @@ from src.server.models.db import (
     TriageDBModel,
     EvaluationDBModel,
 )
+from src.server.services.incident_intelligence import (
+    StructuredRCA,
+    update_incident_rca,
+)
 from src.alert_grouping.services import triage_alert_group
 from src.server.utilities import get_queue
 
@@ -244,6 +248,14 @@ async def execute_group_triage_job_async(group_id: int, thread_id: str):
 
             # Update group with triage results and metrics
             group.root_cause_summary = triage_result.get("root_cause_summary", "")
+            structured_rca = triage_result.get("structured_rca")
+            incident_id = triage_result.get("incident_id")
+            if structured_rca and incident_id:
+                await update_incident_rca(
+                    session,
+                    int(incident_id),
+                    StructuredRCA.model_validate(structured_rca),
+                )
             group.tokens_used = triage_result.get("tokens_used")
             group.price_usd = triage_result.get("price_usd")
             group.processing_time_sec = triage_result.get("processing_time_sec")
