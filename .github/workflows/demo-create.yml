@@ -414,6 +414,26 @@ jobs:
               CODE_TRIAGE_GITHUB_TOKEN_ARG="$5"
               IMAGE_TAG_ARG="$6"
 
+              # The az vm run-command invoke captured "message" field is
+              # hard-truncated at a few hundred bytes (confirmed via two
+              # real failed runs: both independently cut off at ~313-323
+              # total bytes, right after cloud-init own dot progress
+              # output -- NOT a script hang. Everything printed after that
+              # point -- az login confirmation, git/docker output, even
+              # the STEP markers and DEPLOY_STACK_OK sentinel itself -- was
+              # real and ran fine, it just never made it back through the
+              # run-command response at all).
+              # Save the real stdout/stderr fds (3/4), then redirect all
+              # normal script output to a log file on the VM instead --
+              # keeping the captured run-command response tiny
+              # (one line) regardless of how much cloud-init/git/docker
+              # output there is. Failures still print directly to the
+              # saved fds (bypassing the log-file redirect) so they are
+              # visible immediately in the captured output; the full log
+              # file is fetched separately by the workflow on failure.
+              exec 3>&1 4>&2
+              exec > /opt/cloudmax-deploy.log 2>&1
+
               # terraform apply only waits for the VM *resource* to report
               # provisioned -- the bootstrap cloud-init (installing docker,
               # docker-compose-v2, and the Azure CLI, see main.tf osProfile
@@ -446,7 +466,7 @@ jobs:
               # guarantee the *next* failure, whatever it is, prints
               # exactly where it stopped and why, instead of reproducing
               # this same unexplained silence.
-              timeout 60 az login --identity || { echo "ERROR: az login --identity failed or timed out after 60s" >&2; exit 1; }
+              timeout 60 az login --identity || { echo "ERROR: az login --identity failed or timed out after 60s" >&4; exit 1; }
               echo "STEP: az login done"
 
               # Fetch the exact commit that triggered this run -- not just
@@ -474,11 +494,11 @@ jobs:
               if [ -d /opt/cloudmax/.git ]; then
                 cd /opt/cloudmax
                 git remote set-url origin "https://x-access-token:${GITHUB_TOKEN_ARG}@github.com/maplelabs/CloudMax.git"
-                timeout 120 git fetch --quiet origin || { echo "ERROR: git fetch timed out or failed after 120s -- check VM outbound network/DNS to github.com" >&2; exit 1; }
+                timeout 120 git fetch --quiet origin || { echo "ERROR: git fetch timed out or failed after 120s -- check VM outbound network/DNS to github.com" >&4; exit 1; }
                 git reset --quiet --hard "${COMMIT_SHA_ARG}"
                 git clean --quiet -fdx
               else
-                timeout 120 git clone --quiet "https://x-access-token:${GITHUB_TOKEN_ARG}@github.com/maplelabs/CloudMax.git" /opt/cloudmax || { echo "ERROR: git clone timed out or failed after 120s -- check VM outbound network/DNS to github.com" >&2; exit 1; }
+                timeout 120 git clone --quiet "https://x-access-token:${GITHUB_TOKEN_ARG}@github.com/maplelabs/CloudMax.git" /opt/cloudmax || { echo "ERROR: git clone timed out or failed after 120s -- check VM outbound network/DNS to github.com" >&4; exit 1; }
                 cd /opt/cloudmax
                 git checkout --quiet "${COMMIT_SHA_ARG}"
               fi
@@ -487,14 +507,14 @@ jobs:
               # GHCR login (private packages) -- reuses the same short-lived
               # GITHUB_TOKEN already passed in for the git clone above, now
               # via `docker login` instead of `az acr login`.
-              echo "${GITHUB_TOKEN_ARG}" | timeout 60 docker login ghcr.io -u x-access-token --password-stdin || { echo "ERROR: docker login to ghcr.io timed out or failed after 60s" >&2; exit 1; }
+              echo "${GITHUB_TOKEN_ARG}" | timeout 60 docker login ghcr.io -u x-access-token --password-stdin || { echo "ERROR: docker login to ghcr.io timed out or failed after 60s" >&4; exit 1; }
               echo "STEP: docker login done"
 
               # Key Vault name is the last path segment of the resource ID.
               KV_NAME=$(basename "${KEY_VAULT_ID_ARG}")
-              POSTGRES_PASSWORD=$(timeout 60 az keyvault secret show --vault-name "$KV_NAME" --name postgres-password --query value -o tsv) || { echo "ERROR: az keyvault secret show (postgres-password) timed out or failed after 60s" >&2; exit 1; }
+              POSTGRES_PASSWORD=$(timeout 60 az keyvault secret show --vault-name "$KV_NAME" --name postgres-password --query value -o tsv) || { echo "ERROR: az keyvault secret show (postgres-password) timed out or failed after 60s" >&4; exit 1; }
               export POSTGRES_PASSWORD
-              REDIS_QUEUE_AUTH=$(timeout 60 az keyvault secret show --vault-name "$KV_NAME" --name redis-queue-auth --query value -o tsv) || { echo "ERROR: az keyvault secret show (redis-queue-auth) timed out or failed after 60s" >&2; exit 1; }
+              REDIS_QUEUE_AUTH=$(timeout 60 az keyvault secret show --vault-name "$KV_NAME" --name redis-queue-auth --query value -o tsv) || { echo "ERROR: az keyvault secret show (redis-queue-auth) timed out or failed after 60s" >&4; exit 1; }
               export REDIS_QUEUE_AUTH
               export IMAGE_REGISTRY="ghcr.io/maplelabs"
               export IMAGE_NAMESPACE="${{ vars.IMAGE_NAMESPACE }}"
@@ -511,11 +531,11 @@ jobs:
               export AZURE_ANTHROPIC_API_KEY="${LLM_API_KEY_ARG}"
               export CODE_TRIAGE_GITHUB_TOKEN="${CODE_TRIAGE_GITHUB_TOKEN_ARG}"
 
-              timeout 600 docker compose -f docker-compose.prod.yml pull || { echo "ERROR: docker compose pull timed out or failed after 600s" >&2; exit 1; }
+              timeout 600 docker compose -f docker-compose.prod.yml pull || { echo "ERROR: docker compose pull timed out or failed after 600s" >&4; exit 1; }
               echo "STEP: docker compose pull done"
               docker compose -f docker-compose.prod.yml up -d
               echo "STEP: docker compose up done"
-              echo "DEPLOY_STACK_OK"
+              echo "DEPLOY_STACK_OK" >&3
             ' 2>&1)
           echo "$OUTPUT"
           if echo "$OUTPUT" | grep -q "DEPLOY_STACK_OK"; then
@@ -523,13 +543,27 @@ jobs:
             break
           fi
           if [ "$attempt" -eq "$MAX_ATTEMPTS" ]; then
-            echo "::error::Deploy application stack never reached its DEPLOY_STACK_OK sentinel after ${MAX_ATTEMPTS} attempts -- the script silently stopped partway (see output above)."
+            echo "::error::Deploy application stack never reached its DEPLOY_STACK_OK sentinel after ${MAX_ATTEMPTS} attempts."
             echo "::group::cloud-init log from the VM (best-effort -- may itself be empty/unavailable if the VM agent can't respond at all)"
             az vm run-command invoke \
               --ids "$VM_ID" \
               --command-id RunShellScript \
               --scripts 'cat /var/log/cloud-init-output.log 2>&1 || echo "cloud-init-output.log not found or not readable"' \
               --query "value[0].message" -o tsv 2>&1 || echo "(failed to retrieve cloud-init log -- VM agent may be unresponsive)"
+            echo "::endgroup::"
+            # /opt/cloudmax-deploy.log holds the deploy script's own full
+            # output (az login, git, docker login, Key Vault, docker
+            # compose pull/up) -- this is the real signal for diagnosing a
+            # failure, since az vm run-command's own captured response is
+            # deliberately kept to one line now (see the deploy step's
+            # exec redirect) to dodge Azure's hard truncation of that
+            # response field.
+            echo "::group::CloudMax deploy script log from the VM (/opt/cloudmax-deploy.log)"
+            az vm run-command invoke \
+              --ids "$VM_ID" \
+              --command-id RunShellScript \
+              --scripts 'cat /opt/cloudmax-deploy.log 2>&1 || echo "/opt/cloudmax-deploy.log not found or not readable"' \
+              --query "value[0].message" -o tsv 2>&1 || echo "(failed to retrieve deploy script log -- VM agent may be unresponsive)"
             echo "::endgroup::"
             exit 1
           fi
