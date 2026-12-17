@@ -44,11 +44,27 @@
 # the `:latest` tag from these ACR images, pinned via demo-create.yml's
 # HOTEL_IMAGE_TAG, mirroring the `:latest`/`:sha-<gitsha>` policy already
 # used for CloudMax's own images in image-build-push.yml).
+#
+# fault_injector_ref input: which branch/tag/sha of maplelabs/fault-injector
+# to check out and build -- defaults to "master". This is independent of
+# which CloudMax branch you dispatch this workflow from (CloudMax's own
+# branch has no bearing on which fault-injector source gets built). Set it
+# to a feature branch name in maplelabs/fault-injector to build/test that
+# branch's images -- only `sha-<gitsha>` is pushed in that case, never
+# `:latest`, so a feature-branch build can never silently clobber the
+# `:latest` tag that demo-create.yml's hotel app deploy relies on by
+# default. `:latest` is only updated when fault_injector_ref is "master".
 
 name: Build and Push Hotel App and Fault-Injector Images
 
 on:
   workflow_dispatch:
+    inputs:
+      fault_injector_ref:
+        description: "Branch, tag, or commit SHA in maplelabs/fault-injector to build from."
+        required: false
+        type: string
+        default: "master"
 
 permissions:
   contents: read
@@ -103,7 +119,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: maplelabs/fault-injector
-          ref: master
+          ref: ${{ inputs.fault_injector_ref }}
           token: ${{ secrets.FAULT_INJECTOR_READ_TOKEN }}
           path: fault-injector
 
@@ -118,8 +134,24 @@ jobs:
           fi
           # GHCR requires an all-lowercase repository path.
           OWNER_LOWER="$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')"
+          IMAGE_REPO="ghcr.io/${OWNER_LOWER}/${NAMESPACE}/${{ matrix.component.image }}"
           echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
-          echo "image_repo=ghcr.io/${OWNER_LOWER}/${NAMESPACE}/${{ matrix.component.image }}" >> "$GITHUB_OUTPUT"
+          echo "image_repo=${IMAGE_REPO}" >> "$GITHUB_OUTPUT"
+
+          # Only the master branch's build is allowed to move :latest --
+          # demo-create.yml's hotel app deploy pulls :latest by default, so
+          # a feature-branch build here must never silently change what
+          # that resolves to. Feature-branch builds are only ever consumed
+          # by pinning HOTEL_IMAGE_TAG to the sha-<gitsha> tag explicitly.
+          TAGS="${IMAGE_REPO}:sha-${SHORT_SHA}"
+          if [ "${{ inputs.fault_injector_ref }}" = "master" ]; then
+            TAGS="${TAGS}"$'\n'"${IMAGE_REPO}:latest"
+          fi
+          {
+            echo "tags<<TAGS_EOF"
+            echo "$TAGS"
+            echo "TAGS_EOF"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Log in to GHCR (no stored registry password)
         uses: docker/login-action@v3
@@ -137,7 +169,5 @@ jobs:
           context: fault-injector/${{ matrix.component.context }}
           file: fault-injector/${{ matrix.component.context }}/Dockerfile
           push: true
-          tags: |
-            ${{ steps.meta.outputs.image_repo }}:sha-${{ steps.meta.outputs.short_sha }}
-            ${{ steps.meta.outputs.image_repo }}:latest
+          tags: ${{ steps.meta.outputs.tags }}
           provenance: false
