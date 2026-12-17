@@ -144,7 +144,7 @@ export function GroupRootCauseTab({ groupId, rootCause }: GroupRootCauseTabProps
                 <h3 className="text-lg font-semibold">Similar past incidents</h3>
                 {incident.similar_incidents.length === 0 ? (
                   <p className="mt-3 text-sm text-muted-foreground">
-                    No verified resolved incidents matched this alert.
+                    No similar incidents with successful triage and a valid RCA matched this alert.
                   </p>
                 ) : (
                   <div className="mt-3 space-y-4">

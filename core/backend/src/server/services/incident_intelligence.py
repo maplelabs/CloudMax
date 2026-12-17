@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from typing import Literal
 
 from pydantic import BaseModel, Field, ValidationError
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -17,7 +17,9 @@ from src.server.models.db import (
     RunbookDBModel,
     ServiceDeploymentDBModel,
     TrackedServiceDBModel,
+    TriageDBModel,
 )
+from src.server.models.api.enums import Status
 from src.server.utilities.embedding_manager import get_embedding_manager_async
 
 
@@ -106,11 +108,25 @@ async def _similar_incidents(
     limit: int = 3,
 ) -> list[dict]:
     distance = IncidentDBModel.embedding.cosine_distance(embedding)
+    successful_triage = (
+        select(TriageDBModel.id)
+        .join(
+            IncidentAlertDBModel,
+            IncidentAlertDBModel.alert_id == TriageDBModel.alert_id,
+        )
+        .where(
+            IncidentAlertDBModel.incident_id == IncidentDBModel.id,
+            TriageDBModel.status == Status.SUCCESS,
+        )
+        .exists()
+    )
     stmt = (
         select(IncidentDBModel, distance.label("distance"))
         .where(
-            IncidentDBModel.status == "resolved",
-            IncidentDBModel.rca_verified.is_(True),
+            successful_triage,
+            func.length(func.trim(IncidentDBModel.root_cause_summary)) > 0,
+            IncidentDBModel.confidence_level.in_(("High", "Medium", "Low")),
+            func.length(func.trim(IncidentDBModel.confidence_reasoning)) > 0,
             IncidentDBModel.embedding.is_not(None),
         )
         .order_by(distance)
@@ -325,10 +341,10 @@ def structured_rca_prompt_context(
 ) -> str:
     """Format retrieved evidence for the RCA confidence assessment."""
     if not similar_incidents and not similar_runbooks:
-        return "No verified similar incidents or approved runbooks were retrieved."
+        return "No similar incidents with successful triage and valid RCA, or approved runbooks, were retrieved."
     return json.dumps(
         {
-            "verified_past_incidents": similar_incidents,
+            "similar_successful_incidents": similar_incidents,
             "approved_runbooks": [
                 {
                     "id": item["id"],

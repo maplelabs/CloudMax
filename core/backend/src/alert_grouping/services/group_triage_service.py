@@ -147,7 +147,7 @@ Time Range: {group_created_at} to {group_updated_at}
 ALERTS IN GROUP (chronological order):
 {json.dumps(alerts_context, indent=2, default=str)}
 
-SIMILAR VERIFIED INCIDENTS AND APPROVED RUNBOOKS:
+SIMILAR SUCCESSFULLY TRIAGED INCIDENTS WITH VALID RCA AND APPROVED RUNBOOKS:
 {structured_rca_prompt_context(similar_incidents, similar_runbooks)}
 
 TASK: Perform Root Cause Analysis on this alert group.
@@ -159,7 +159,7 @@ Analyze ALL alerts together to identify:
 
 Use the similar incidents and runbooks only as supporting context. Base the
 confidence level on concrete evidence in this incident and whether that evidence
-aligns with verified past incidents; do not claim a match when none was retrieved.
+aligns with the past incidents; do not claim a match when none was retrieved.
 
 Return only a JSON object with these fields:
 {{

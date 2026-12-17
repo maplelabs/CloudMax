@@ -193,7 +193,7 @@ async def run_triage_analysis(alert_id: int, triage_id: str):
             # Include repository in the alert prompt if available
             alert_prompt = f"Alert:\n{json.dumps(alert_data.payload, indent=2, default=str)}"
             alert_prompt += (
-                "\n\nSIMILAR VERIFIED INCIDENTS AND APPROVED RUNBOOKS:\n"
+                "\n\nSIMILAR SUCCESSFULLY TRIAGED INCIDENTS WITH VALID RCA AND APPROVED RUNBOOKS:\n"
                 f"{structured_rca_prompt_context(similar_incidents, similar_runbooks)}"
                 "\n\nReturn only a JSON object with fields: "
                 "root_cause_summary (string), evidence_collected (string array), "

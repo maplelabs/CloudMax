@@ -2,8 +2,11 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from sqlalchemy.dialects import postgresql
 
+from src.server.models.api.enums import Status
 from src.server.services.incident_intelligence import (
+    _similar_incidents,
     _similar_runbooks,
     parse_structured_rca,
 )
@@ -43,6 +46,30 @@ def test_parse_structured_rca_accepts_json_fence_and_all_required_fields():
 def test_parse_structured_rca_rejects_invalid_contract(output):
     with pytest.raises(ValueError, match="required JSON schema"):
         parse_structured_rca(output)
+
+
+@pytest.mark.asyncio
+async def test_similar_incidents_require_successful_triage_and_valid_rca():
+    result = MagicMock()
+    result.all.return_value = []
+    session = SimpleNamespace(execute=AsyncMock(return_value=result))
+
+    await _similar_incidents(session, [0.1] * 1536)
+
+    statement = session.execute.call_args.args[0]
+    compiled = statement.compile(dialect=postgresql.dialect())
+    sql = str(compiled).lower()
+    assert "exists" in sql
+    assert "triages.status" in sql
+    assert "incidents.root_cause_summary" in sql
+    assert "incidents.confidence_level" in sql
+    assert "incidents.confidence_reasoning" in sql
+    assert "incidents.rca_verified" not in sql
+    assert any(
+        getattr(value, "value", value)
+        in (Status.SUCCESS.value, Status.SUCCESS.name)
+        for value in compiled.params.values()
+    )
 
 
 def test_runbook_markdown_requires_exact_sections_in_order():
