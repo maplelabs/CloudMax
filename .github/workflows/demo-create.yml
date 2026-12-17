@@ -426,8 +426,28 @@ jobs:
               # since cloud-init already completed on a prior boot and
               # carries that state over on the copied disk).
               cloud-init status --wait
+              echo "STEP: cloud-init done"
 
-              az login --identity
+              # Every external network call below is bounded by `timeout`
+              # and prints an explicit error on failure/timeout before
+              # exiting, instead of silently hanging or silently exiting
+              # with no captured output. Confirmed via a real failed run:
+              # /opt/cloudmax was never created (git clone never
+              # ran/completed) on all 3 attempts, yet the captured output
+              # showed nothing at all between "cloud-init status --wait"
+              # and the loop giving up -- no error text, no timeout, just
+              # silence, with az vm run-command still reporting
+              # "Provisioning succeeded". Root cause could not be
+              # conclusively isolated on that VM (it was torn down by
+              # demo-destroy.yml mid-investigation), but `az login
+              # --identity` was independently confirmed to work fine in
+              # isolation afterward -- so the stall is somewhere between
+              # it and git clone. These STEP markers plus bounded timeouts
+              # guarantee the *next* failure, whatever it is, prints
+              # exactly where it stopped and why, instead of reproducing
+              # this same unexplained silence.
+              timeout 60 az login --identity || { echo "ERROR: az login --identity failed or timed out after 60s" >&2; exit 1; }
+              echo "STEP: az login done"
 
               # Fetch the exact commit that triggered this run -- not just
               # whatever is on main at deploy time -- using the short-lived
@@ -454,27 +474,32 @@ jobs:
               if [ -d /opt/cloudmax/.git ]; then
                 cd /opt/cloudmax
                 git remote set-url origin "https://x-access-token:${GITHUB_TOKEN_ARG}@github.com/maplelabs/CloudMax.git"
-                git fetch --quiet origin
+                timeout 120 git fetch --quiet origin || { echo "ERROR: git fetch timed out or failed after 120s -- check VM outbound network/DNS to github.com" >&2; exit 1; }
                 git reset --quiet --hard "${COMMIT_SHA_ARG}"
                 git clean --quiet -fdx
               else
-                git clone --quiet "https://x-access-token:${GITHUB_TOKEN_ARG}@github.com/maplelabs/CloudMax.git" /opt/cloudmax
+                timeout 120 git clone --quiet "https://x-access-token:${GITHUB_TOKEN_ARG}@github.com/maplelabs/CloudMax.git" /opt/cloudmax || { echo "ERROR: git clone timed out or failed after 120s -- check VM outbound network/DNS to github.com" >&2; exit 1; }
                 cd /opt/cloudmax
                 git checkout --quiet "${COMMIT_SHA_ARG}"
               fi
+              echo "STEP: git checkout done (commit ${COMMIT_SHA_ARG})"
 
               # GHCR login (private packages) -- reuses the same short-lived
               # GITHUB_TOKEN already passed in for the git clone above, now
               # via `docker login` instead of `az acr login`.
-              echo "${GITHUB_TOKEN_ARG}" | docker login ghcr.io -u x-access-token --password-stdin
+              echo "${GITHUB_TOKEN_ARG}" | timeout 60 docker login ghcr.io -u x-access-token --password-stdin || { echo "ERROR: docker login to ghcr.io timed out or failed after 60s" >&2; exit 1; }
+              echo "STEP: docker login done"
 
               # Key Vault name is the last path segment of the resource ID.
               KV_NAME=$(basename "${KEY_VAULT_ID_ARG}")
-              export POSTGRES_PASSWORD=$(az keyvault secret show --vault-name "$KV_NAME" --name postgres-password --query value -o tsv)
-              export REDIS_QUEUE_AUTH=$(az keyvault secret show --vault-name "$KV_NAME" --name redis-queue-auth --query value -o tsv)
+              POSTGRES_PASSWORD=$(timeout 60 az keyvault secret show --vault-name "$KV_NAME" --name postgres-password --query value -o tsv) || { echo "ERROR: az keyvault secret show (postgres-password) timed out or failed after 60s" >&2; exit 1; }
+              export POSTGRES_PASSWORD
+              REDIS_QUEUE_AUTH=$(timeout 60 az keyvault secret show --vault-name "$KV_NAME" --name redis-queue-auth --query value -o tsv) || { echo "ERROR: az keyvault secret show (redis-queue-auth) timed out or failed after 60s" >&2; exit 1; }
+              export REDIS_QUEUE_AUTH
               export IMAGE_REGISTRY="ghcr.io/maplelabs"
               export IMAGE_NAMESPACE="${{ vars.IMAGE_NAMESPACE }}"
               export IMAGE_TAG="${IMAGE_TAG_ARG}"
+              echo "STEP: Key Vault secrets fetched"
 
               # code-triage-agent credentials -- from GitHub Actions repo
               # secrets (not Key Vault), passed in above as run-command
@@ -486,8 +511,10 @@ jobs:
               export AZURE_ANTHROPIC_API_KEY="${LLM_API_KEY_ARG}"
               export CODE_TRIAGE_GITHUB_TOKEN="${CODE_TRIAGE_GITHUB_TOKEN_ARG}"
 
-              docker compose -f docker-compose.prod.yml pull
+              timeout 600 docker compose -f docker-compose.prod.yml pull || { echo "ERROR: docker compose pull timed out or failed after 600s" >&2; exit 1; }
+              echo "STEP: docker compose pull done"
               docker compose -f docker-compose.prod.yml up -d
+              echo "STEP: docker compose up done"
               echo "DEPLOY_STACK_OK"
             ' 2>&1)
           echo "$OUTPUT"
