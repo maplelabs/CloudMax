@@ -497,6 +497,13 @@ jobs:
           fi
           if [ "$attempt" -eq "$MAX_ATTEMPTS" ]; then
             echo "::error::Deploy application stack never reached its DEPLOY_STACK_OK sentinel after ${MAX_ATTEMPTS} attempts -- the script silently stopped partway (see output above)."
+            echo "::group::cloud-init log from the VM (best-effort -- may itself be empty/unavailable if the VM agent can't respond at all)"
+            az vm run-command invoke \
+              --ids "$VM_ID" \
+              --command-id RunShellScript \
+              --scripts 'cat /var/log/cloud-init-output.log 2>&1 || echo "cloud-init-output.log not found or not readable"' \
+              --query "value[0].message" -o tsv 2>&1 || echo "(failed to retrieve cloud-init log -- VM agent may be unresponsive)"
+            echo "::endgroup::"
             exit 1
           fi
           echo "DEPLOY_STACK_OK sentinel not found (attempt ${attempt}/${MAX_ATTEMPTS}) -- retrying in 30s..."
