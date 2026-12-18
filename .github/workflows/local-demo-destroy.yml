@@ -59,24 +59,22 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      # Order matters here, to avoid spurious "network has active endpoints"
+      # warnings from docker compose down (harmless given continue-on-error,
+      # but avoidable): local-demo-create.yml bridges fault-notification
+      # onto cloudmax_cloudmax-network, and cloudmax-backend/mcp-server/
+      # code-triage-agent/frontend onto hotel_hotel_network. Removing a
+      # container always detaches it from every network it's on (owned or
+      # bridged), so stopping fault-injector first frees
+      # cloudmax_cloudmax-network, then stopping CloudMax frees
+      # hotel_hotel_network, so hotel's own "down" last has nothing left
+      # attached when it removes its network.
       - name: Stop fault-injector platform
         continue-on-error: true
         env:
           COMPOSE_PROJECT_NAME: faultinjector
         run: |
           cd infra/fault-injector
-          if [ "${{ inputs.wipe_volumes }}" = "true" ]; then
-            docker compose down -v --remove-orphans
-          else
-            docker compose down --remove-orphans
-          fi
-
-      - name: Stop hotel-reservation-application
-        continue-on-error: true
-        env:
-          COMPOSE_PROJECT_NAME: hotel
-        run: |
-          cd infra/hotel-app
           if [ "${{ inputs.wipe_volumes }}" = "true" ]; then
             docker compose down -v --remove-orphans
           else
@@ -92,15 +90,28 @@ jobs:
             docker compose -f docker-compose.prod.yml down --remove-orphans
           fi
 
+      - name: Stop hotel-reservation-application
+        continue-on-error: true
+        env:
+          COMPOSE_PROJECT_NAME: hotel
+        run: |
+          cd infra/hotel-app
+          if [ "${{ inputs.wipe_volumes }}" = "true" ]; then
+            docker compose down -v --remove-orphans
+          else
+            docker compose down --remove-orphans
+          fi
+
       - name: Remove leftover cross-stack network bridges
         continue-on-error: true
         run: |
           # `docker compose down` only tears down networks it owns
           # (cloudmax_cloudmax-network, hotel_hotel_network,
-          # faultinjector_default) -- the network-connect bridges
-          # local-demo-create.yml added between them are already gone with
-          # their containers, this step is just a best-effort sweep for any
-          # that somehow survived (e.g. a prior partial/failed destroy).
+          # faultinjector_fault_injector_network) -- the network-connect
+          # bridges local-demo-create.yml added between them are already
+          # gone with their containers given the teardown order above, this
+          # step is just a best-effort sweep for any that somehow survived
+          # (e.g. a prior partial/failed destroy).
           for NET in cloudmax_cloudmax-network hotel_hotel_network; do
             docker network rm "$NET" 2>/dev/null || true
           done

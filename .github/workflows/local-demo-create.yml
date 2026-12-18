@@ -22,11 +22,13 @@
 #     below. $HOME is already per-machine, so this needs no further
 #     parameterization as more runners are added.
 #   - No public IP / NSG -- the runner and the deployed stack are the same
-#     machine, so the health check always uses localhost. The *reported*
-#     URL in the summary instead comes from the runner_display_host map
-#     below, since "localhost" is only meaningful to someone sitting at
-#     (or tunneled into) that exact box -- each runner can have a
-#     different real LAN IP/hostname for anyone else to reach it at.
+#     machine, so the CloudMax health check uses localhost. The hotel app
+#     and MCP connections need a real, routable address instead of a
+#     loopback one (see "Resolve host IP" below) -- the hotel frontend's
+#     REACT_APP_API_URL is called from the *browser*, and
+#     seed_mcp_config.py's endpoint URLs are called from *inside* the
+#     cloudmax-backend container, so 127.0.0.1 in either case would
+#     resolve to the wrong machine entirely.
 #   - No demo_name input / no multiple concurrent demos *per runner* -- all
 #     three compose projects host-publish fixed ports, so only one
 #     deployment can ever run on a given box at a time regardless of what
@@ -40,10 +42,9 @@
 # Adding a new runner to the pool: once it's registered in this repo under
 # self-hosted/linux/x64 plus its own unique custom label, add that label as
 # a new option under runner_label below (both here and in
-# local-demo-destroy.yml, so they stay in lock-step), and add a matching
-# case under "Resolve runner display host" if you want the summary to show
-# something more useful than the fallback (<runner_label>, reachable at
-# its own localhost).
+# local-demo-destroy.yml, so they stay in lock-step). No further changes
+# needed -- "Resolve host IP" below detects the right address on every
+# runner automatically.
 #
 # Prerequisites on each runner (one-time, not managed by this workflow):
 #   - Docker + Docker Compose v2 installed, and the runner service's user
@@ -113,24 +114,42 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Resolve runner display host
-        id: runner_host
+      - name: Resolve host IP
+        id: host_ip
         run: |
-          # Maps runner_label -> a human-reachable host/IP for the summary
-          # link. localhost is correct for every *job step* in this
-          # workflow (it always runs on the chosen runner's own host), but
-          # is only meaningful in the *summary* to someone sitting at (or
-          # tunneled into) that exact box -- add a case here as each new
-          # runner is onboarded if it has a stable LAN IP/hostname worth
-          # publishing; unlisted runners fall back to a generic note.
-          case "${{ inputs.runner_label }}" in
-            siddhant)
-              echo "display_host=the siddhant machine's localhost (or its LAN IP, from another device on the same network)" >> "$GITHUB_OUTPUT"
-              ;;
-            *)
-              echo "display_host=the '${{ inputs.runner_label }}' runner's own localhost" >> "$GITHUB_OUTPUT"
-              ;;
-          esac
+          set -euo pipefail
+          # Not just a display convenience -- this is a real dependency:
+          #   - infra/hotel-app/docker-compose.yml's frontend reads
+          #     PUBLIC_IP into REACT_APP_API_URL at container *start*
+          #     (CRA dev server), and the served JS bundle calls that URL
+          #     directly from the BROWSER. 127.0.0.1 would only work from
+          #     a browser on this exact runner -- anyone else (or anyone
+          #     using the runner's real LAN address) would hit their own
+          #     loopback instead.
+          #   - seed_mcp_config.py writes this same address (as
+          #     VM_PUBLIC_IP) into CloudMax's stored Grafana/Jaeger MCP
+          #     endpoint URLs, which cloudmax-backend then calls over the
+          #     network at *runtime* to validate/use those connections --
+          #     a loopback address baked in here would resolve to the
+          #     cloudmax-backend container's own loopback, not the host,
+          #     and every call would fail outright.
+          # `ip route get` reports the real interface address this host
+          # would use to reach the outside world, which is reachable both
+          # from other containers via the host-published ports and from
+          # other devices on the same network -- the same role demo-create
+          # .yml's actual VM public IP plays on the Azure path. Falls back
+          # to `hostname -I`'s first address if that lookup fails for any
+          # reason (e.g. no default route configured).
+          HOST_IP=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i=1;i<=NF;i++) if ($i=="src") print $(i+1)}')
+          if [ -z "$HOST_IP" ]; then
+            HOST_IP=$(hostname -I | awk '{print $1}')
+          fi
+          if [ -z "$HOST_IP" ]; then
+            echo "::error::Could not resolve this runner's host IP (checked 'ip route get' and 'hostname -I'). Cannot continue -- the hotel frontend and MCP connections both need a real, reachable address."
+            exit 1
+          fi
+          echo "Resolved host IP: ${HOST_IP}"
+          echo "ip=${HOST_IP}" >> "$GITHUB_OUTPUT"
 
       - name: Resolve branch-based image tag
         id: branch_config
@@ -303,17 +322,17 @@ jobs:
           IMAGE_REGISTRY: ghcr.io/maplelabs
           IMAGE_NAMESPACE: ${{ vars.IMAGE_NAMESPACE }}
           HOTEL_IMAGE_TAG: ${{ inputs.hotel_image_tag }}
-          PUBLIC_IP: 127.0.0.1
+          PUBLIC_IP: ${{ steps.host_ip.outputs.ip }}
           TRACING_ENABLED: "true"
           COMPOSE_PROJECT_NAME: hotel
         run: |
           set -euo pipefail
-          # PUBLIC_IP is baked into the hotel frontend's build-time API URL
-          # on the Azure path (the only externally-reachable address for a
-          # real demo VM). On this box, the runner and the browser hitting
-          # it are the same machine (or reach it via localhost-forwarding),
-          # so 127.0.0.1 is the correct equivalent -- see demo-destroy.yml
-          # and infra/hotel-app/docker-compose.yml for how PUBLIC_IP is
+          # PUBLIC_IP is baked into the hotel frontend's REACT_APP_API_URL
+          # at container start and called from the browser -- set to this
+          # runner's real resolved host IP (see "Resolve host IP" above),
+          # not a loopback address, since the browser viewing the app may
+          # not be on this exact machine. See
+          # infra/hotel-app/docker-compose.yml for how PUBLIC_IP is
           # consumed.
           cd infra/hotel-app
           docker compose pull
@@ -416,7 +435,7 @@ jobs:
           IMAGE_REGISTRY: ghcr.io/maplelabs
           IMAGE_NAMESPACE: ${{ vars.IMAGE_NAMESPACE }}
           HOTEL_IMAGE_TAG: ${{ inputs.hotel_image_tag }}
-          PUBLIC_IP: 127.0.0.1
+          PUBLIC_IP: ${{ steps.host_ip.outputs.ip }}
           TRACING_ENABLED: "true"
           COMPOSE_PROJECT_NAME: hotel
         run: |
@@ -481,14 +500,16 @@ jobs:
         id: seed_mcp_config
         if: ${{ inputs.deploy_hotel_reservation_app }}
         env:
-          VM_PUBLIC_IP: 127.0.0.1
+          VM_PUBLIC_IP: ${{ steps.host_ip.outputs.ip }}
         run: |
           set -euo pipefail
           # Reused verbatim from demo-create.yml -- seed_mcp_config.py
-          # just needs a reachable host/IP for the MCP ports
-          # (grafana-mcp-server: 8012, jaeger-mcp-server: 8011); on this
-          # box that's the loopback address, since everything runs on the
-          # same host.
+          # writes this address into the stored Grafana/Jaeger MCP endpoint
+          # URLs, which cloudmax-backend then calls at runtime on the
+          # host-published MCP ports (grafana-mcp-server: 8012,
+          # jaeger-mcp-server: 8011). Must be this runner's real resolved
+          # host IP (see "Resolve host IP" above), not a loopback address --
+          # a container's own 127.0.0.1 never reaches the host.
           if ! docker ps --format "{{.Names}}" | grep -qx "cloudmax-backend"; then
             echo "::warning::cloudmax-backend container not found -- skipping MCP connection seeding."
             exit 0
@@ -520,13 +541,13 @@ jobs:
       - name: Report demo URL
         if: ${{ success() }}
         env:
-          DISPLAY_HOST: ${{ steps.runner_host.outputs.display_host }}
+          HOST_IP: ${{ steps.host_ip.outputs.ip }}
         run: |
           {
             echo "## Local demo environment ready (self-hosted: ${{ inputs.runner_label }})"
             echo ""
             echo "- **Requested by:** ${{ github.actor }}"
-            echo "- **CloudMax URL:** https://localhost (reachable at: ${DISPLAY_HOST})"
+            echo "- **CloudMax URL:** https://localhost on the ${{ inputs.runner_label }} runner (or https://${HOST_IP} from another device on the same network)"
           } >> "$GITHUB_STEP_SUMMARY"
 
           if [ "${{ inputs.deploy_hotel_reservation_app }}" = "true" ]; then
@@ -534,8 +555,8 @@ jobs:
               echo ""
               echo "## fault-injector hotel-reservation-application"
               echo ""
-              echo "- **URL:** http://localhost:8090"
-              echo "- Grafana: http://localhost:3002 | Jaeger: http://localhost:16686 | Prometheus: http://localhost:9090"
+              echo "- **URL:** http://${HOST_IP}:8090 (REACT_APP_API_URL is baked to this address at container start -- also reachable via http://localhost:8090 from this runner itself, but other devices on the network must use the IP above)"
+              echo "- Grafana: http://${HOST_IP}:3002 | Jaeger: http://${HOST_IP}:16686 | Prometheus: http://${HOST_IP}:9090"
             } >> "$GITHUB_STEP_SUMMARY"
           fi
 
@@ -544,6 +565,6 @@ jobs:
               echo ""
               echo "## fault-injector platform (Fault Gen UI)"
               echo ""
-              echo "- **URL:** http://localhost:4009"
+              echo "- **URL:** http://${HOST_IP}:4009"
             } >> "$GITHUB_STEP_SUMMARY"
           fi
