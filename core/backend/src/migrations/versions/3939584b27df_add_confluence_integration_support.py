@@ -1,5 +1,19 @@
 """add_confluence_integration_support
 
+This migration's own upgrade() runs `op.alter_column('app_config',
+'chaos_system_enabled', ...)`, which assumes that column already exists --
+but nothing in this revision's own down_revision ancestry
+(a1b2c3d4e5f6 -> 90d527efc5eb -> 60c806a430f6 -> 7998f6833b63 -> ...) ever
+creates it. Only a0de76065ee4 (an entirely separate, orphaned branch off
+10dfb93bc8bc/5a74b2c2453b/5fc4b1ca348f) adds that column. On a database
+that only ever applied this revision's own branch, `alembic upgrade head`
+would hit "column chaos_system_enabled does not exist" here. depends_on
+is Alembic's supported mechanism for exactly this -- a non-sequential,
+cross-branch ordering constraint -- so a0de76065ee4 (and its ancestors) are
+guaranteed to run first on any upgrade that needs to traverse both branches,
+without changing this revision's own identity/position in its own chain
+(safe for databases already migrated past this point).
+
 Revision ID: 3939584b27df
 Revises: a1b2c3d4e5f6
 Create Date: 2026-04-29 10:25:19.719187
@@ -15,7 +29,7 @@ from sqlalchemy.dialects import postgresql
 revision: str = '3939584b27df'
 down_revision: Union[str, Sequence[str], None] = 'a1b2c3d4e5f6'
 branch_labels: Union[str, Sequence[str], None] = None
-depends_on: Union[str, Sequence[str], None] = None
+depends_on: Union[str, Sequence[str], None] = ('a0de76065ee4',)
 
 
 def upgrade() -> None:
