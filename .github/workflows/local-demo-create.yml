@@ -403,6 +403,35 @@ jobs:
             fi
           done
 
+      # Raw step logs for this workflow have proven unreliable to retrieve
+      # after the fact on this self-hosted-runner setup (job log blobs come
+      # back BlobNotFound/empty via the Actions API even moments after a
+      # run completes) -- confirmed via two real incidents where this was
+      # the only thing standing between a failure and its root cause.
+      # Artifacts use separate storage and have been reliable, so capture
+      # real diagnostics there instead of trusting the step log alone.
+      - name: Dump hotel stack diagnostics on failure
+        id: hotel_diag
+        if: ${{ inputs.deploy_hotel_reservation_app && failure() && steps.deploy_hotel.conclusion == 'failure' }}
+        continue-on-error: true
+        env:
+          COMPOSE_PROJECT_NAME: hotel
+        run: |
+          mkdir -p /tmp/hotel-diag
+          cd infra/hotel-app
+          docker compose ps -a > /tmp/hotel-diag/compose-ps.txt 2>&1 || true
+          docker compose logs --no-color --timestamps > /tmp/hotel-diag/compose-logs.txt 2>&1 || true
+          docker ps -a > /tmp/hotel-diag/docker-ps.txt 2>&1 || true
+          curl -s -m 10 "http://localhost:9200/_cluster/health?pretty" > /tmp/hotel-diag/es-cluster-health.txt 2>&1 || true
+
+      - name: Upload hotel stack diagnostics
+        if: ${{ steps.hotel_diag.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: hotel-stack-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
+          path: /tmp/hotel-diag/
+          retention-days: 7
+
       - name: Seed hotel-reservation-application admin user
         id: seed_hotel_admin_user
         if: ${{ inputs.deploy_hotel_reservation_app }}
