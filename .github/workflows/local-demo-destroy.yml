@@ -17,7 +17,12 @@
 # run reuses the same postgres-password/redis-queue-auth instead of
 # rotating them out from under a volume that `wipe_volumes` didn't also
 # remove. Set wipe_secrets to remove them too (forces a full fresh start
-# including new DB credentials on the next create).
+# including new DB credentials on the next create) -- the "Couple
+# wipe_secrets with wipe_volumes" step below forces wipe_volumes on
+# whenever wipe_secrets is set, even if left false here, since a new
+# password against an old, already-initialized data volume is exactly the
+# 'password authentication failed for user otelu' incident this guard
+# exists to prevent.
 
 name: Destroy Local Demo Environment (self-hosted)
 
@@ -30,6 +35,11 @@ on:
         type: choice
         options:
           - siddhant
+          - aman-wsl
+          - shubham
+          - thenisha
+          - ravikumar
+          - ritika
         default: siddhant
       wipe_volumes:
         description: "Also remove named volumes (Postgres/Elasticsearch/Grafana/etc. data) -- irreversible, next create starts from empty data."
@@ -59,6 +69,31 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      # Guard against a real incident: wipe_secrets and wipe_volumes used to
+      # be fully independent toggles. If an operator wiped secrets (new
+      # random POSTGRES_PASSWORD on the next create) without also wiping
+      # volumes, the next create's postgres container reuses the OLD,
+      # already-initialized data volume -- which only ever applies
+      # POSTGRES_USER/POSTGRES_PASSWORD on first init of an empty data dir
+      # and therefore keeps the OLD password baked into pg_authid. The next
+      # create's migrate container then authenticates with the NEW password
+      # from secrets.env against a postgres that only accepts the OLD one:
+      # "password authentication failed for user otelu", migrate exits
+      # non-zero, and the whole stack fails to come up. wipe_secrets'
+      # own description already promises "forces a full fresh start
+      # including new DB credentials" -- so treat it as implying
+      # wipe_volumes too, rather than trusting two independently-set inputs
+      # to always be toggled together by hand.
+      - name: Couple wipe_secrets with wipe_volumes
+        id: wipe
+        run: |
+          WIPE_VOLUMES="${{ inputs.wipe_volumes }}"
+          if [ "${{ inputs.wipe_secrets }}" = "true" ] && [ "$WIPE_VOLUMES" != "true" ]; then
+            echo "::warning::wipe_secrets=true was requested without wipe_volumes=true -- forcing wipe_volumes=true too, otherwise the next create's postgres container would keep the OLD password baked into its already-initialized data volume while secrets.env hands out a NEW one, breaking the next deploy with 'password authentication failed for user otelu'."
+            WIPE_VOLUMES="true"
+          fi
+          echo "wipe_volumes=${WIPE_VOLUMES}" >> "$GITHUB_OUTPUT"
+
       # Order matters here, to avoid spurious "network has active endpoints"
       # warnings from docker compose down (harmless given continue-on-error,
       # but avoidable): local-demo-create.yml bridges fault-notification
@@ -75,7 +110,7 @@ jobs:
           COMPOSE_PROJECT_NAME: faultinjector
         run: |
           cd infra/fault-injector
-          if [ "${{ inputs.wipe_volumes }}" = "true" ]; then
+          if [ "${{ steps.wipe.outputs.wipe_volumes }}" = "true" ]; then
             docker compose down -v --remove-orphans
           else
             docker compose down --remove-orphans
@@ -84,7 +119,7 @@ jobs:
       - name: Stop CloudMax stack
         continue-on-error: true
         run: |
-          if [ "${{ inputs.wipe_volumes }}" = "true" ]; then
+          if [ "${{ steps.wipe.outputs.wipe_volumes }}" = "true" ]; then
             docker compose -f docker-compose.prod.yml down -v --remove-orphans
           else
             docker compose -f docker-compose.prod.yml down --remove-orphans
@@ -96,7 +131,7 @@ jobs:
           COMPOSE_PROJECT_NAME: hotel
         run: |
           cd infra/hotel-app
-          if [ "${{ inputs.wipe_volumes }}" = "true" ]; then
+          if [ "${{ steps.wipe.outputs.wipe_volumes }}" = "true" ]; then
             docker compose down -v --remove-orphans
           else
             docker compose down --remove-orphans
@@ -129,6 +164,6 @@ jobs:
             echo "## Local demo environment destroyed (self-hosted: ${{ inputs.runner_label }})"
             echo ""
             echo "- **Requested by:** ${{ github.actor }}"
-            echo "- **Volumes wiped:** ${{ inputs.wipe_volumes }}"
+            echo "- **Volumes wiped:** ${{ steps.wipe.outputs.wipe_volumes }}"
             echo "- **Secrets wiped:** ${{ inputs.wipe_secrets }}"
           } >> "$GITHUB_STEP_SUMMARY"
