@@ -224,7 +224,12 @@ jobs:
           CODE_TRIAGE_GITHUB_TOKEN: ${{ secrets.CODE_TRIAGE_GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          docker compose -f docker-compose.prod.yml pull
+          # Bounded per demo-create.yml's PR #129 fix (a real hang incident
+          # on this exact pull) -- doubly important on a self-hosted runner,
+          # where a hang blocks the one shared physical box (and the
+          # concurrency lock) for up to the job's full timeout, not just an
+          # ephemeral cloud runner.
+          timeout 600 docker compose -f docker-compose.prod.yml pull
           docker compose -f docker-compose.prod.yml up -d
 
       - name: Seed CloudMax primary LLM + embedding config
@@ -335,7 +340,10 @@ jobs:
           # infra/hotel-app/docker-compose.yml for how PUBLIC_IP is
           # consumed.
           cd infra/hotel-app
-          docker compose pull
+          # Bounded for the same reason as the CloudMax pull above --
+          # demo-create.yml leaves this one unbounded, but an indefinite
+          # hang here is more costly on a long-lived self-hosted runner.
+          timeout 600 docker compose pull
           docker compose up -d
 
           # grafana force-recreated unconditionally, same reason as
@@ -352,16 +360,16 @@ jobs:
             sleep 5
           done
 
-          ES_STATUS=$(curl -s -o /dev/null -w "%{http_code}" "http://localhost:9200/hotels")
+          ES_STATUS=$(curl -s -m 30 -o /dev/null -w "%{http_code}" "http://localhost:9200/hotels")
           if [ "$ES_STATUS" = "404" ]; then
             echo "hotels index not found -- creating and seeding it."
-            curl -fsS -X PUT "http://localhost:9200/hotels" \
+            curl -fsS -m 30 -X PUT "http://localhost:9200/hotels" \
               -H "Content-Type: application/json" \
               --data-binary @elasticsearch/hotels_mapping.json
-            curl -fsS -X POST "http://localhost:9200/_bulk" \
+            curl -fsS -m 60 -X POST "http://localhost:9200/_bulk" \
               -H "Content-Type: application/x-ndjson" \
               --data-binary @elasticsearch/hotels_seed.ndjson >/dev/null
-            curl -fsS -X POST "http://localhost:9200/hotels/_refresh" >/dev/null
+            curl -fsS -m 10 -X POST "http://localhost:9200/hotels/_refresh" >/dev/null
             echo "hotels index seeded."
           else
             echo "hotels index already exists (HTTP $ES_STATUS) -- leaving it untouched."
@@ -419,7 +427,8 @@ jobs:
           export HOST_FAULT_ENGINE_DIR="${GITHUB_WORKSPACE}/infra/fault-injector/fault-engine"
 
           cd infra/fault-injector
-          docker compose pull custom-ui-backend custom-ui-frontend fault-notification fault-service
+          # Bounded for the same reason as the other two pulls above.
+          timeout 600 docker compose pull custom-ui-backend custom-ui-frontend fault-notification fault-service
           docker compose up -d
 
           # --- Bridge fault-notification onto the CloudMax stack --------
@@ -452,7 +461,7 @@ jobs:
 
           READY=0
           for i in $(seq 1 30); do
-            if curl -sf -u "admin:${ADMIN_PW}" http://localhost:3002/api/health >/dev/null 2>&1; then
+            if curl -sf -m 10 -u "admin:${ADMIN_PW}" http://localhost:3002/api/health >/dev/null 2>&1; then
               READY=1
               break
             fi
@@ -463,18 +472,18 @@ jobs:
             exit 0
           fi
 
-          SA_ID=$(curl -sf -u "admin:${ADMIN_PW}" "http://localhost:3002/api/serviceaccounts/search?query=cloudmax-mcp" \
+          SA_ID=$(curl -sf -m 15 -u "admin:${ADMIN_PW}" "http://localhost:3002/api/serviceaccounts/search?query=cloudmax-mcp" \
             | python3 -c "import sys,json; accs=json.load(sys.stdin).get('serviceAccounts',[]); print(accs[0]['id'] if accs else '')")
 
           if [ -z "$SA_ID" ]; then
-            SA_ID=$(curl -sf -u "admin:${ADMIN_PW}" -X POST -H "Content-Type: application/json" \
+            SA_ID=$(curl -sf -m 15 -u "admin:${ADMIN_PW}" -X POST -H "Content-Type: application/json" \
               -d '{"name":"cloudmax-mcp","role":"Admin"}' \
               http://localhost:3002/api/serviceaccounts \
               | python3 -c "import sys,json; print(json.load(sys.stdin)['id'])")
           fi
 
           TOKEN_NAME="mcp-token-$(date +%s)"
-          GRAFANA_API_KEY=$(curl -sf -u "admin:${ADMIN_PW}" -X POST -H "Content-Type: application/json" \
+          GRAFANA_API_KEY=$(curl -sf -m 15 -u "admin:${ADMIN_PW}" -X POST -H "Content-Type: application/json" \
             -d "{\"name\":\"${TOKEN_NAME}\"}" \
             "http://localhost:3002/api/serviceaccounts/${SA_ID}/tokens" \
             | python3 -c "import sys,json; print(json.load(sys.stdin)['key'])")
