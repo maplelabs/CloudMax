@@ -46,6 +46,24 @@ export interface GroupEvaluation {
   }>;
 }
 
+export interface RemediationStep {
+  title: string;
+  description: string;
+  action_type: string;
+  command?: string | null;
+  risk_level: string;
+  expected_outcome?: string | null;
+  evidence?: string | null;
+}
+
+export interface RemediationStepsResponse {
+  status: string;
+  summary?: string | null;
+  steps: RemediationStep[];
+  requires_human_approval: boolean;
+  message?: string | null;
+}
+
 // Fetch functions
 export const fetchAlertGroupById = async (id: string): Promise<AlertGroupDetail> => {
   const response = await apiClient.get(`/alert-groups/${id}`);
@@ -64,6 +82,11 @@ export const fetchGroupRootCause = async (groupId: string): Promise<RootCauseAna
 
 export const fetchGroupEvaluation = async (groupId: string): Promise<GroupEvaluation> => {
   const response = await apiClient.get(`/alert-groups/${groupId}/evaluation`);
+  return response.data;
+};
+
+export const fetchGroupRemediationSteps = async (groupId: string): Promise<RemediationStepsResponse> => {
+  const response = await apiClient.get(`/alert-groups/${groupId}/remediation-steps`);
   return response.data;
 };
 
@@ -119,6 +142,16 @@ export const useGroupEvaluation = (groupId: string) => {
   return useQuery({
     queryKey: ['group-evaluation', groupId],
     queryFn: () => fetchGroupEvaluation(groupId),
+    enabled: !!groupId,
+    staleTime: 0,
+    gcTime: 0,
+  });
+};
+
+export const useGroupRemediationSteps = (groupId: string) => {
+  return useQuery({
+    queryKey: ['group-remediation-steps', groupId],
+    queryFn: () => fetchGroupRemediationSteps(groupId),
     enabled: !!groupId,
     staleTime: 0,
     gcTime: 0,

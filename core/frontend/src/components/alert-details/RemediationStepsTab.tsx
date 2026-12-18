@@ -1,0 +1,92 @@
+import { RefreshCw, Clock, ShieldAlert, Terminal } from "lucide-react";
+import { Card, CardContent } from "../ui/card";
+import { RemediationStepsResponse } from "../../types/alerts";
+
+interface RemediationStepsTabProps {
+  remediation?: RemediationStepsResponse | null;
+  remediationLoading: boolean;
+}
+
+const riskBadgeClass = (risk: string) => {
+  switch (risk?.toLowerCase()) {
+    case "high":
+      return "bg-error-light text-error border border-error";
+    case "low":
+      return "bg-success-light text-success border border-success";
+    default:
+      return "bg-warning-light text-warning border border-warning";
+  }
+};
+
+export const RemediationStepsTab = ({ remediation, remediationLoading }: RemediationStepsTabProps) => {
+  return (
+    <div className="pb-6">
+      <Card className="box-shadow rounded-lg mr-2">
+        <CardContent className="px-6">
+          {remediationLoading ? (
+            <div className="text-center py-16">
+              <RefreshCw className="h-8 w-8 animate-spin mx-auto mb-4 text-muted" />
+              <p className="text-secondary">Loading remediation steps...</p>
+            </div>
+          ) : remediation && remediation.steps && remediation.steps.length > 0 ? (
+            <div className="space-y-4">
+              <div className="flex items-start gap-3 bg-warning-light border border-warning rounded-md p-3">
+                <ShieldAlert className="h-5 w-5 text-warning mt-0.5 shrink-0" />
+                <p className="text-sm text-foreground">
+                  These are AI-suggested remediation steps. <strong>No action is applied automatically.</strong> A human must review and approve each step before it is performed.
+                </p>
+              </div>
+
+              {remediation.summary && (
+                <p className="text-secondary">{remediation.summary}</p>
+              )}
+
+              <div className="space-y-3">
+                {remediation.steps.map((step, idx) => (
+                  <div key={idx} className="border border-border-medium rounded-lg p-4">
+                    <div className="flex items-center justify-between mb-2">
+                      <h4 className="font-medium text-foreground">
+                        {idx + 1}. {step.title}
+                      </h4>
+                      <span className={`text-xs px-2 py-0.5 rounded-full capitalize ${riskBadgeClass(step.risk_level)}`}>
+                        {step.risk_level} risk
+                      </span>
+                    </div>
+                    <p className="text-sm text-secondary mb-2">{step.description}</p>
+                    {step.command && (
+                      <div className="flex items-start gap-2 bg-surface-secondary rounded-md p-2 mb-2">
+                        <Terminal className="h-4 w-4 text-muted mt-0.5 shrink-0" />
+                        <code className="text-xs break-all">{step.command}</code>
+                      </div>
+                    )}
+                    <div className="flex flex-wrap gap-4 text-xs text-muted">
+                      <span className="capitalize">Type: {step.action_type}</span>
+                      {step.expected_outcome && <span>Expected: {step.expected_outcome}</span>}
+                    </div>
+                    {step.evidence && (
+                      <p className="text-xs text-muted mt-2 italic">Evidence: {step.evidence}</p>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <div className="text-center py-16">
+              <div className="max-w-md mx-auto">
+                <div className="mb-4">
+                  <div className="mx-auto w-12 h-12 bg-surface-secondary rounded-full flex items-center justify-center">
+                    <Clock className="h-6 w-6 text-muted" />
+                  </div>
+                </div>
+                <h3 className="text-lg font-medium text-foreground mb-2">No Remediation Steps Yet</h3>
+                <p className="text-secondary">
+                  {remediation?.message || "Remediation steps will be generated automatically once triage completes."}
+                </p>
+              </div>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+    </div>
+  );
+};

@@ -1,12 +1,13 @@
 import { useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
-import { RefreshCw, ChevronLeft, AlertCircle, Activity, FileText, Info, Loader2, ClipboardCheck, Plus, Trash2 } from "lucide-react";
+import { RefreshCw, ChevronLeft, AlertCircle, Activity, FileText, Info, Loader2, ClipboardCheck, Plus, Trash2, Wrench } from "lucide-react";
 import { Button } from "../ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../ui/tabs";
 import { Card } from "../ui/card";
 import { toast } from "sonner";
 import { GroupOverviewCard } from "../alert-group-details/GroupOverviewCard";
 import { GroupRootCauseTab } from "../alert-group-details/GroupRootCauseTab";
+import { GroupRemediationStepsTab } from "../alert-group-details/GroupRemediationStepsTab";
 import { GroupTriageJourneyTab } from "../alert-group-details/GroupTriageJourneyTab";
 import { GroupEvaluationTab } from "../alert-group-details/GroupEvaluationTab";
 import { GroupAlertsTab } from "../alert-group-details/GroupAlertsTab";
@@ -16,6 +17,7 @@ import {
   useAlertGroupDetail,
   useGroupTriage,
   useGroupRootCause,
+  useGroupRemediationSteps,
   useGroupEvaluation
 } from "../../hooks/useAlertGroupDetails";
 import { useUngroupedAlerts } from "../../hooks/useUngroupedAlerts";
@@ -34,6 +36,7 @@ export function AlertGroupDetails() {
   const { data: groupData, isLoading, error, refetch } = useAlertGroupDetail(groupId || "");
   const { data: triageData, refetch: refetchTriage } = useGroupTriage(groupId || "");
   const { data: rcaData, refetch: refetchRCA } = useGroupRootCause(groupId || "");
+  const { data: remediationData, refetch: refetchRemediation } = useGroupRemediationSteps(groupId || "");
   const { data: evaluationData, isLoading: evaluationLoading, refetch: refetchEvaluation } = useGroupEvaluation(groupId || "");
 
   // Fetch ungrouped alerts for adding to this group
@@ -53,6 +56,7 @@ export function AlertGroupDetails() {
         refetch(),
         refetchTriage(),
         refetchRCA(),
+        refetchRemediation(),
         refetchEvaluation()
       ]);
       toast.success("Group data refreshed");
@@ -221,6 +225,10 @@ export function AlertGroupDetails() {
                 <Activity className="h-4 w-4" />
                 Root Cause
               </TabsTrigger>
+              <TabsTrigger value="remediation-steps" className="tab-title-text">
+                <Wrench className="h-4 w-4" />
+                Remediation Steps
+              </TabsTrigger>
               <TabsTrigger value="triage-journey" className="tab-title-text">
                 <FileText className="h-4 w-4" />
                 Triage Journey
@@ -246,6 +254,10 @@ export function AlertGroupDetails() {
 
               <TabsContent value="root-cause" className="flex-1 mt-6">
                 <GroupRootCauseTab rootCause={rcaData} />
+              </TabsContent>
+
+              <TabsContent value="remediation-steps" className="flex-1 mt-6">
+                <GroupRemediationStepsTab remediation={remediationData} />
               </TabsContent>
 
               <TabsContent value="triage-journey" className="flex-1 overflow-y-auto mt-6">

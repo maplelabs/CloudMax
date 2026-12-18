@@ -54,6 +54,12 @@ class AlertGroup(TimestampMixin, Base):
     )  # pending, in_progress, completed, failed
     triaged_at = Column(TIMESTAMP(timezone=True), nullable=True)
 
+    # Remediation steps (structured JSON produced by the Remedy Agent after triage)
+    remediation_steps = Column(JSONB, nullable=True, doc="Structured RemediationPlan JSON")
+    remediation_status = Column(
+        String(50), nullable=True
+    )  # pending, in_progress, completed, failed
+
     # LangGraph thread ID and RQ job ID (for journey tracking)
     thread_id = Column(
         String(255), nullable=True, index=True

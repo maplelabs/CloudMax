@@ -9,6 +9,7 @@ import re
 import time
 import traceback
 from datetime import datetime
+from decimal import Decimal
 from typing import Any, List, Tuple
 
 from langchain_core.callbacks import BaseCallbackHandler, UsageMetadataCallbackHandler
@@ -32,6 +33,7 @@ from src.server.utilities.config import is_chaos_system_enabled
 from src.server.utilities.llm_manager import get_primary_llm_price
 from src.server.utilities.llm_metrics_tracker import LLMMetricsTracker
 from src.server.utilities.rate_limiter import TokenRateLimiter
+from src.triage.agents.remedy_agent import RemedyAgent
 from src.triage.utilities.cache_metrics import extract_and_log_cache_metrics
 from src.triage.workflows.orchestrator import OrchestratorWorkflow
 from src.triage_evaluation import enqueue_evaluation_job
@@ -335,6 +337,51 @@ async def run_triage_analysis(alert_id: int, triage_id: str):
             else:
                 logger.info(f"alert_id={alert_id} -> Chaos system enabled, will not enqueue evaluation job")
                 await session.commit()
+
+            if final_analysis_content:
+                try:
+                    async with async_db_session() as remedy_session:
+                        remedy_triage_record = await remedy_session.get(TriageDBModel, triage_record_id)
+                        if remedy_triage_record:
+                            remedy_triage_record.remediation_status = Status.PROCESSING
+                            await remedy_session.commit()
+
+                            try:
+                                remedy_agent = RemedyAgent()
+                                alert_context = f"Alert:\n{json.dumps(alert_data.payload, indent=2, default=str)}"
+                                remedy_result = await remedy_agent.generate_remediation_plan(
+                                    alert_context=alert_context,
+                                    root_cause_summary=final_analysis_content,
+                                )
+                                remedy_triage_record.remediation_steps = remedy_result.plan.model_dump()
+                                remedy_triage_record.remediation_status = Status.SUCCESS
+                                # Fold the Remedy Agent's own LLM cost into this triage's existing
+                                # tokens_used/price_usd totals so it isn't invisible to the Overview
+                                # stats page (stats.py sums TriageDbModel.tokens_used/price_usd).
+                                remedy_triage_record.tokens_used = (
+                                    remedy_triage_record.tokens_used or 0
+                                ) + remedy_result.tokens_used
+                                remedy_triage_record.price_usd = (
+                                    remedy_triage_record.price_usd or Decimal(0)
+                                ) + Decimal(str(remedy_result.price_usd))
+                                await remedy_session.commit()
+                                logger.info(
+                                    f"triage_id={triage_record_id} alert_id={alert_id} -> "
+                                    f"Generated {len(remedy_result.plan.steps)} remediation step(s), "
+                                    f"remediation cost: ${remedy_result.price_usd:.4f} ({remedy_result.tokens_used} tokens)"
+                                )
+                            except Exception:
+                                logger.exception(
+                                    f"triage_id={triage_record_id} alert_id={alert_id} -> "
+                                    "Failed to generate remediation plan"
+                                )
+                                remedy_triage_record.remediation_status = Status.ERROR
+                                await remedy_session.commit()
+                except Exception:
+                    logger.exception(
+                        f"triage_id={triage_record_id} alert_id={alert_id} -> "
+                        "Failed to run remedy agent"
+                    )
 
         except Exception:
 
