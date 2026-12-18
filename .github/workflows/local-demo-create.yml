@@ -425,7 +425,13 @@ jobs:
           curl -s -m 10 "http://localhost:9200/_cluster/health?pretty" > /tmp/hotel-diag/es-cluster-health.txt 2>&1 || true
 
       - name: Upload hotel stack diagnostics
-        if: ${{ steps.hotel_diag.outcome == 'success' }}
+        # Any custom `if:` not calling success()/failure()/always()/
+        # cancelled() gets implicitly ANDed with success() by GitHub Actions
+        # -- without failure() here, this step was silently skipped every
+        # time (confirmed via a real run) despite hotel_diag succeeding,
+        # because the job was already in a failed state from the deploy
+        # step above.
+        if: ${{ failure() && steps.hotel_diag.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
           name: hotel-stack-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
