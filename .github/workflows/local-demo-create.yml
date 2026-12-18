@@ -1,0 +1,504 @@
+# LOCAL-DEMO-01: deploy the full CloudMax stack onto a self-hosted runner.
+#
+# Same end-to-end deploy as demo-create.yml (Azure VM) -- the CloudMax
+# platform, the hotel-reservation-application target app, and the
+# fault-injector chaos engineering platform, all three seeded identically
+# (LLM/embedding config, admin users, sample runbooks, Grafana API key +
+# MCP connections, Elasticsearch hotels index) -- but targeting a
+# self-hosted runner (WSL Ubuntu, label "siddhant") instead of provisioning
+# Azure infrastructure. There is no VM to create: the runner's own host IS
+# the deploy target, so every "az vm run-command invoke --scripts '...'"
+# wrapper from demo-create.yml collapses into a plain shell step here, and
+# actions/checkout@v4 alone is enough to get this repo onto the deploy
+# host -- no separate authenticated git clone needed.
+#
+# What's intentionally different from demo-create.yml, and why:
+#   - No Terraform / Azure login / OIDC -- nothing to provision.
+#   - No Key Vault for postgres-password / redis-queue-auth -- generated
+#     once with openssl and persisted in $HOME/.cloudmax-demo/secrets.env
+#     (chmod 600, outside the git checkout so a clean checkout never wipes
+#     it), reused on every redeploy. See "Ensure local runtime secrets"
+#     below.
+#   - No public IP / NSG -- the runner and the deployed stack are the same
+#     machine, so the health check and reported URLs use localhost.
+#   - No demo_name input / no multiple concurrent demos -- all three
+#     compose projects host-publish fixed ports, so only one deployment can
+#     ever run on this box at a time regardless of what you'd call it. The
+#     concurrency group below is pinned to the runner label itself.
+#   - Image tag resolution (main -> latest, feature branch -> sha-<commit>)
+#     is kept identical to demo-create.yml -- this is purely a GHCR
+#     tag-selection decision, unrelated to where the stack runs.
+#
+# Prerequisites on the runner (one-time, not managed by this workflow):
+#   - Docker + Docker Compose v2 installed, and the runner service's user
+#     is in the `docker` group (fault-injector's custom-ui-backend needs
+#     the Docker socket to spawn sibling fault-execution containers).
+#   - Ports 80/443 (cloudmax), 8090/3002/16686/9090/4009 etc. (hotel app +
+#     fault-injector, see their own compose files) free on the host.
+#
+# See demo-destroy-local.yml for the matching teardown.
+
+name: Create Local Demo Environment (self-hosted)
+
+on:
+  workflow_dispatch:
+    inputs:
+      deploy_hotel_reservation_app:
+        description: "Also deploy the hotel-reservation-application target app alongside CloudMax, networked so both stacks can reach each other."
+        required: false
+        type: boolean
+        default: true
+      deploy_fault_injector:
+        description: "Also deploy the fault-injector chaos engineering platform, so faults can be triggered against the hotel app from its Fault Gen UI. No effect if deploy_hotel_reservation_app is false."
+        required: false
+        type: boolean
+        default: true
+      hotel_image_tag:
+        description: "Tag of the hotel-* GHCR images to deploy (image-build-push-hotel.yml). Defaults to latest (built from fault-injector's master). Use a sha-<gitsha> tag to deploy a feature-branch build of maplelabs/fault-injector instead."
+        required: false
+        type: string
+        default: "latest"
+      fault_injector_image_tag:
+        description: "Tag of the fault-injector-* GHCR images to deploy (image-build-push-hotel.yml). Defaults to latest (built from fault-injector's master). Use a sha-<gitsha> tag to deploy a feature-branch build of maplelabs/fault-injector instead."
+        required: false
+        type: string
+        default: "latest"
+
+# Least-privilege: read-only repo access, plus packages: read so this job's
+# own GITHUB_TOKEN can pull the private GHCR images published by
+# image-build-push.yml and image-build-push-hotel.yml. No id-token -- no
+# Azure login happens in this workflow at all.
+permissions:
+  contents: read
+  packages: read
+
+# Only one deployment can ever be live on this box at a time (fixed
+# host-published ports across all three compose projects) -- pin the
+# concurrency group to the runner label itself, not a per-run demo_name
+# like demo-create.yml, so two dispatches always queue instead of racing
+# each other's docker compose / seeding steps.
+concurrency:
+  group: local-demo-create-siddhant
+  cancel-in-progress: false
+
+jobs:
+  create:
+    name: Deploy local demo stack
+    runs-on: [self-hosted, linux, x64, siddhant]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve branch-based image tag
+        id: branch_config
+        run: |
+          # Same decision as demo-create.yml's "Resolve branch-based image
+          # tag and public IP" step, minus the public IP half (not
+          # applicable here) -- purely a function of the dispatching
+          # branch, scoped to CloudMax's own 5 images (backend, frontend,
+          # code-triage-agent, diagnostic-mcp-server, mcp-nginx). The hotel
+          # app's 7 images and fault-injector's 4 are controlled by the
+          # hotel_image_tag / fault_injector_image_tag inputs instead, same
+          # as demo-create.yml.
+          if [ "${{ github.ref }}" = "refs/heads/main" ]; then
+            echo "image_tag=latest" >> "$GITHUB_OUTPUT"
+          else
+            SHORT_SHA="${GITHUB_SHA::12}"
+            echo "image_tag=sha-${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+            echo "::notice::Non-main branch detected -- deploying sha-${SHORT_SHA}. This requires image-build-push.yml to have already published that tag for this exact commit."
+          fi
+
+      - name: Ensure local runtime secrets
+        id: secrets
+        run: |
+          set -euo pipefail
+          # Replaces demo-create.yml's Key Vault fetch of
+          # postgres-password / redis-queue-auth (DEMO-01.5's managed
+          # identity path doesn't exist here -- no Azure involved at all).
+          # Generated once with openssl and persisted outside the git
+          # checkout (actions/checkout wipes untracked files in-place on
+          # every run) so a redeploy reuses the same values instead of
+          # rotating the DB password out from under an already-provisioned
+          # postgres volume.
+          SECRETS_DIR="$HOME/.cloudmax-demo"
+          SECRETS_FILE="$SECRETS_DIR/secrets.env"
+          mkdir -p "$SECRETS_DIR"
+          chmod 700 "$SECRETS_DIR"
+
+          if [ ! -f "$SECRETS_FILE" ]; then
+            {
+              echo "POSTGRES_PASSWORD=$(openssl rand -hex 24)"
+              echo "REDIS_QUEUE_AUTH=$(openssl rand -hex 24)"
+            } > "$SECRETS_FILE"
+            chmod 600 "$SECRETS_FILE"
+            echo "Generated new local runtime secrets at ${SECRETS_FILE}."
+          else
+            echo "Reusing existing local runtime secrets at ${SECRETS_FILE}."
+          fi
+
+          # Masks both values in all subsequent logs, same guarantee
+          # GitHub-hosted Actions secrets get automatically.
+          POSTGRES_PASSWORD=$(grep '^POSTGRES_PASSWORD=' "$SECRETS_FILE" | cut -d= -f2-)
+          REDIS_QUEUE_AUTH=$(grep '^REDIS_QUEUE_AUTH=' "$SECRETS_FILE" | cut -d= -f2-)
+          echo "::add-mask::${POSTGRES_PASSWORD}"
+          echo "::add-mask::${REDIS_QUEUE_AUTH}"
+          echo "postgres_password=${POSTGRES_PASSWORD}" >> "$GITHUB_OUTPUT"
+          echo "redis_queue_auth=${REDIS_QUEUE_AUTH}" >> "$GITHUB_OUTPUT"
+
+      - name: GHCR login
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u x-access-token --password-stdin
+
+      - name: Deploy CloudMax stack
+        id: deploy_cloudmax
+        env:
+          POSTGRES_PASSWORD: ${{ steps.secrets.outputs.postgres_password }}
+          REDIS_QUEUE_AUTH: ${{ steps.secrets.outputs.redis_queue_auth }}
+          IMAGE_REGISTRY: ghcr.io/maplelabs
+          IMAGE_NAMESPACE: ${{ vars.IMAGE_NAMESPACE }}
+          IMAGE_TAG: ${{ steps.branch_config.outputs.image_tag }}
+          LLM_ENDPOINT_URL: ${{ vars.LLM_ENDPOINT_URL }}
+          LLM_MODEL_ID: ${{ vars.LLM_MODEL_ID }}
+          AZURE_ANTHROPIC_API_KEY: ${{ secrets.LLM_API_KEY }}
+          CODE_TRIAGE_GITHUB_TOKEN: ${{ secrets.CODE_TRIAGE_GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          docker compose -f docker-compose.prod.yml pull
+          docker compose -f docker-compose.prod.yml up -d
+
+      - name: Seed CloudMax primary LLM + embedding config
+        id: seed_llm_config
+        env:
+          LLM_PROVIDER: ${{ vars.LLM_PROVIDER }}
+          LLM_ENDPOINT_URL: ${{ vars.LLM_ENDPOINT_URL }}
+          LLM_MODEL_ID: ${{ vars.LLM_MODEL_ID }}
+          LLM_PRICE_PER_1K_INPUT_TOKENS: ${{ vars.LLM_PRICE_PER_1K_INPUT_TOKENS }}
+          LLM_PRICE_PER_1K_OUTPUT_TOKENS: ${{ vars.LLM_PRICE_PER_1K_OUTPUT_TOKENS }}
+          EMBEDDING_LLM_PROVIDER: ${{ vars.EMBEDDING_LLM_PROVIDER }}
+          EMBEDDING_ENDPOINT_URL: ${{ vars.EMBEDDING_ENDPOINT_URL }}
+          EMBEDDING_DEPLOYMENT_NAME: ${{ vars.EMBEDDING_DEPLOYMENT_NAME }}
+          EMBEDDING_API_VERSION: ${{ vars.EMBEDDING_API_VERSION }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          EMBEDDING_API_KEY: ${{ secrets.EMBEDDING_API_KEY }}
+        run: |
+          set -euo pipefail
+          # Running directly on the runner's own host means no
+          # Azure-RunCommand positional-parameter re-splitting hazard
+          # (demo-create.yml's whitespace guard) -- repo Variable values
+          # like "Azure Anthropic" can be normalized in-process with
+          # normal shell string handling. Same normalization
+          # (lowercase, spaces to hyphens) seed_llm_config.py's enum
+          # validation expects.
+          LLM_PROVIDER="$(echo "$LLM_PROVIDER" | tr '[:upper:]' '[:lower:]' | tr -s ' ' '-' | xargs)"
+          EMBEDDING_LLM_PROVIDER="$(echo "$EMBEDDING_LLM_PROVIDER" | tr '[:upper:]' '[:lower:]' | tr -s ' ' '-' | xargs)"
+          export LLM_PROVIDER EMBEDDING_LLM_PROVIDER
+
+          if ! docker ps --format "{{.Names}}" | grep -qx "cloudmax-backend"; then
+            echo "::warning::cloudmax-backend container not found -- skipping LLM/embedding config seeding."
+            exit 0
+          fi
+
+          docker cp infra/cloudmax/scripts/seed_llm_config.py cloudmax-backend:/tmp/seed_llm_config.py
+          docker exec \
+            -e LLM_PROVIDER \
+            -e LLM_API_KEY \
+            -e EMBEDDING_API_KEY \
+            -e LLM_ENDPOINT_URL \
+            -e LLM_MODEL_ID \
+            -e LLM_PRICE_PER_1K_INPUT_TOKENS \
+            -e LLM_PRICE_PER_1K_OUTPUT_TOKENS \
+            -e EMBEDDING_LLM_PROVIDER \
+            -e EMBEDDING_ENDPOINT_URL \
+            -e EMBEDDING_DEPLOYMENT_NAME \
+            -e EMBEDDING_API_VERSION \
+            cloudmax-backend python3 /tmp/seed_llm_config.py \
+            && echo "CloudMax primary LLM + embedding config seeded." \
+            || echo "::warning::Failed to seed CloudMax LLM/embedding config -- configure manually via CloudMax's Settings UI."
+          docker exec cloudmax-backend rm -f /tmp/seed_llm_config.py
+
+      - name: Seed CloudMax admin user
+        id: seed_admin_user
+        run: |
+          set -euo pipefail
+          # Same fixed demo login as demo-create.yml (admin@email.com /
+          # admin@123) -- soft-fails if a user already exists (e.g. a
+          # repeat deploy against this same long-lived host).
+          if ! docker ps --format "{{.Names}}" | grep -qx "cloudmax-backend"; then
+            echo "::warning::cloudmax-backend container not found -- skipping admin user seeding."
+            exit 0
+          fi
+          HTTP_CODE=$(docker exec cloudmax-backend curl -s -o /tmp/seed_admin_resp.json -w "%{http_code}" \
+            -X POST http://localhost:8000/v1/auth/users/register \
+            -H "Content-Type: application/json" \
+            -d "{\"username\":\"admin\",\"email\":\"admin@email.com\",\"password\":\"admin@123\"}")
+          if [ "$HTTP_CODE" = "200" ] || [ "$HTTP_CODE" = "201" ]; then
+            echo "CloudMax admin user seeded (admin@email.com)."
+          else
+            echo "::warning::CloudMax admin user seed returned HTTP $HTTP_CODE -- likely already exists from a prior deploy, skipping."
+          fi
+          docker exec cloudmax-backend rm -f /tmp/seed_admin_resp.json
+
+      - name: Seed CloudMax sample runbooks
+        id: seed_runbooks
+        run: |
+          set -euo pipefail
+          if ! docker ps --format "{{.Names}}" | grep -qx "cloudmax-backend"; then
+            echo "::warning::cloudmax-backend container not found -- skipping runbook seeding."
+            exit 0
+          fi
+          docker exec cloudmax-backend mkdir -p /tmp/seed-runbooks
+          docker cp infra/cloudmax/seed-runbooks/. cloudmax-backend:/tmp/seed-runbooks/
+          docker cp infra/cloudmax/scripts/seed_runbooks.py cloudmax-backend:/tmp/seed_runbooks.py
+          docker exec -e SEED_RUNBOOKS_DIR=/tmp/seed-runbooks cloudmax-backend python3 /tmp/seed_runbooks.py \
+            && echo "CloudMax sample runbooks seeded." \
+            || echo "::warning::Failed to seed CloudMax sample runbooks -- upload manually via CloudMax's Runbooks page if needed."
+          docker exec cloudmax-backend rm -rf /tmp/seed_runbooks.py /tmp/seed-runbooks
+
+      - name: Deploy hotel-reservation-application (optional)
+        id: deploy_hotel
+        if: ${{ inputs.deploy_hotel_reservation_app }}
+        env:
+          IMAGE_REGISTRY: ghcr.io/maplelabs
+          IMAGE_NAMESPACE: ${{ vars.IMAGE_NAMESPACE }}
+          HOTEL_IMAGE_TAG: ${{ inputs.hotel_image_tag }}
+          PUBLIC_IP: 127.0.0.1
+          TRACING_ENABLED: "true"
+          COMPOSE_PROJECT_NAME: hotel
+        run: |
+          set -euo pipefail
+          # PUBLIC_IP is baked into the hotel frontend's build-time API URL
+          # on the Azure path (the only externally-reachable address for a
+          # real demo VM). On this box, the runner and the browser hitting
+          # it are the same machine (or reach it via localhost-forwarding),
+          # so 127.0.0.1 is the correct equivalent -- see demo-destroy.yml
+          # and infra/hotel-app/docker-compose.yml for how PUBLIC_IP is
+          # consumed.
+          cd infra/hotel-app
+          docker compose pull
+          docker compose up -d
+
+          # grafana force-recreated unconditionally, same reason as
+          # demo-create.yml: its alert rules/dashboards are bind-mounted
+          # config files Grafana only re-reads at container startup.
+          docker compose up -d --force-recreate grafana
+
+          # --- Seed the Elasticsearch "hotels" index -----------------
+          echo "Waiting for Elasticsearch to be ready..."
+          for i in $(seq 1 30); do
+            if curl -fsS -m 5 "http://localhost:9200/_cluster/health" >/dev/null 2>&1; then
+              break
+            fi
+            sleep 5
+          done
+
+          ES_STATUS=$(curl -s -o /dev/null -w "%{http_code}" "http://localhost:9200/hotels")
+          if [ "$ES_STATUS" = "404" ]; then
+            echo "hotels index not found -- creating and seeding it."
+            curl -fsS -X PUT "http://localhost:9200/hotels" \
+              -H "Content-Type: application/json" \
+              --data-binary @elasticsearch/hotels_mapping.json
+            curl -fsS -X POST "http://localhost:9200/_bulk" \
+              -H "Content-Type: application/x-ndjson" \
+              --data-binary @elasticsearch/hotels_seed.ndjson >/dev/null
+            curl -fsS -X POST "http://localhost:9200/hotels/_refresh" >/dev/null
+            echo "hotels index seeded."
+          else
+            echo "hotels index already exists (HTTP $ES_STATUS) -- leaving it untouched."
+          fi
+
+          # --- Bridge networking with the CloudMax stack -----------------
+          # Same one-directional bridging as demo-create.yml, and the same
+          # deliberate omission (never join hotel-app services onto
+          # cloudmax's network) -- see that workflow's header comment for
+          # the Docker embedded-DNS collision this avoids.
+          HOTEL_NET="hotel_hotel_network"
+          for CNAME in cloudmax-backend cloudmax-mcp-server cloudmax-code-triage-agent cloudmax-frontend; do
+            if docker ps --format "{{.Names}}" | grep -qx "$CNAME"; then
+              docker network connect "$HOTEL_NET" "$CNAME" 2>/dev/null || true
+            fi
+          done
+
+      - name: Seed hotel-reservation-application admin user
+        id: seed_hotel_admin_user
+        if: ${{ inputs.deploy_hotel_reservation_app }}
+        run: |
+          set -euo pipefail
+          if ! docker ps --format "{{.Names}}" | grep -qx "hotel-nginx"; then
+            echo "::warning::hotel-nginx container not found -- skipping hotel app admin user seeding."
+            exit 0
+          fi
+          HTTP_CODE=$(curl -s -o /tmp/seed_hotel_admin_resp.json -w "%{http_code}" \
+            -X POST http://localhost:8090/auth/signup \
+            -H "Content-Type: application/json" \
+            -d "{\"username\":\"admin\",\"email\":\"admin@email.com\",\"password\":\"admin@123\",\"firstName\":\"Admin\",\"lastName\":\"User\",\"dateOfBirth\":\"1990-01-01\"}")
+          if [ "$HTTP_CODE" = "200" ] || [ "$HTTP_CODE" = "201" ]; then
+            echo "Hotel reservation app admin user seeded (admin@email.com)."
+          else
+            echo "::warning::Hotel app admin user seed returned HTTP $HTTP_CODE -- likely already exists from a prior deploy, skipping."
+          fi
+          rm -f /tmp/seed_hotel_admin_resp.json
+
+      - name: Deploy fault-injector platform (optional)
+        id: deploy_fault_injector
+        if: ${{ inputs.deploy_hotel_reservation_app && inputs.deploy_fault_injector }}
+        env:
+          IMAGE_REGISTRY: ghcr.io/maplelabs
+          IMAGE_NAMESPACE: ${{ vars.IMAGE_NAMESPACE }}
+          FAULT_INJECTOR_IMAGE_TAG: ${{ inputs.fault_injector_image_tag }}
+          COMPOSE_PROJECT_NAME: faultinjector
+        run: |
+          set -euo pipefail
+          # Builder.py (the Airflow DAG generator) spawns fault-execution
+          # containers as HOST-network siblings via the Docker socket,
+          # bind-mounting these two paths by HOST filesystem Source --
+          # GITHUB_WORKSPACE is already a real absolute path on this exact
+          # host (unlike demo-create.yml's VM, no re-clone into a separate
+          # fixed path is needed to get a real host path).
+          export HOST_FAULTS_DIR="${GITHUB_WORKSPACE}/infra/fault-injector/faults"
+          export HOST_FAULT_ENGINE_DIR="${GITHUB_WORKSPACE}/infra/fault-injector/fault-engine"
+
+          cd infra/fault-injector
+          docker compose pull custom-ui-backend custom-ui-frontend fault-notification fault-service
+          docker compose up -d
+
+          # --- Bridge fault-notification onto the CloudMax stack --------
+          CLOUDMAX_NET="cloudmax_cloudmax-network"
+          if docker ps --format "{{.Names}}" | grep -qx "fault-notification"; then
+            docker network connect --alias fault-notification "$CLOUDMAX_NET" fault-notification 2>/dev/null || true
+          fi
+
+      - name: Provision Grafana API key for grafana-mcp-server (optional)
+        id: grafana_key
+        if: ${{ inputs.deploy_hotel_reservation_app }}
+        env:
+          IMAGE_REGISTRY: ghcr.io/maplelabs
+          IMAGE_NAMESPACE: ${{ vars.IMAGE_NAMESPACE }}
+          HOTEL_IMAGE_TAG: ${{ inputs.hotel_image_tag }}
+          PUBLIC_IP: 127.0.0.1
+          TRACING_ENABLED: "true"
+          COMPOSE_PROJECT_NAME: hotel
+        run: |
+          set -euo pipefail
+          # grafana-mcp-server needs a real Grafana service-account token --
+          # same chicken-and-egg reasoning as demo-create.yml (can only be
+          # minted after Grafana itself is up), so this runs post-deploy
+          # here too.
+          ADMIN_PW=$(docker inspect hotel-grafana --format '{{range .Config.Env}}{{println .}}{{end}}' | grep "^GF_SECURITY_ADMIN_PASSWORD=" | cut -d= -f2-)
+          if [ -z "$ADMIN_PW" ]; then
+            echo "::warning::Could not read GF_SECURITY_ADMIN_PASSWORD from hotel-grafana container -- skipping Grafana API key provisioning."
+            exit 0
+          fi
+
+          READY=0
+          for i in $(seq 1 30); do
+            if curl -sf -u "admin:${ADMIN_PW}" http://localhost:3002/api/health >/dev/null 2>&1; then
+              READY=1
+              break
+            fi
+            sleep 5
+          done
+          if [ "$READY" != "1" ]; then
+            echo "::warning::Grafana API never became ready -- skipping Grafana API key provisioning. grafana-mcp-server will run without a working GRAFANA_API_KEY."
+            exit 0
+          fi
+
+          SA_ID=$(curl -sf -u "admin:${ADMIN_PW}" "http://localhost:3002/api/serviceaccounts/search?query=cloudmax-mcp" \
+            | python3 -c "import sys,json; accs=json.load(sys.stdin).get('serviceAccounts',[]); print(accs[0]['id'] if accs else '')")
+
+          if [ -z "$SA_ID" ]; then
+            SA_ID=$(curl -sf -u "admin:${ADMIN_PW}" -X POST -H "Content-Type: application/json" \
+              -d '{"name":"cloudmax-mcp","role":"Admin"}' \
+              http://localhost:3002/api/serviceaccounts \
+              | python3 -c "import sys,json; print(json.load(sys.stdin)['id'])")
+          fi
+
+          TOKEN_NAME="mcp-token-$(date +%s)"
+          GRAFANA_API_KEY=$(curl -sf -u "admin:${ADMIN_PW}" -X POST -H "Content-Type: application/json" \
+            -d "{\"name\":\"${TOKEN_NAME}\"}" \
+            "http://localhost:3002/api/serviceaccounts/${SA_ID}/tokens" \
+            | python3 -c "import sys,json; print(json.load(sys.stdin)['key'])")
+
+          if [ -z "$GRAFANA_API_KEY" ]; then
+            echo "::warning::Failed to mint a Grafana service-account token -- grafana-mcp-server will run without a working GRAFANA_API_KEY."
+            exit 0
+          fi
+          echo "::add-mask::${GRAFANA_API_KEY}"
+
+          export GRAFANA_API_KEY
+          cd infra/hotel-app
+          docker compose up -d grafana-mcp-server
+
+          # Grafana alerting (contact point -> cloudmax-webhook,
+          # notification policy, and the "Nginx HTTP 5xx Errors High"
+          # alert rule) is file-provisioned from
+          # infra/hotel-app/config/grafana/alerting/*.yml, mounted into the
+          # grafana container -- no runtime API calls needed for that part
+          # here either, same as demo-create.yml.
+
+      - name: Seed CloudMax MCP connections for Grafana/Jaeger (optional)
+        id: seed_mcp_config
+        if: ${{ inputs.deploy_hotel_reservation_app }}
+        env:
+          VM_PUBLIC_IP: 127.0.0.1
+        run: |
+          set -euo pipefail
+          # Reused verbatim from demo-create.yml -- seed_mcp_config.py
+          # just needs a reachable host/IP for the MCP ports
+          # (grafana-mcp-server: 8012, jaeger-mcp-server: 8011); on this
+          # box that's the loopback address, since everything runs on the
+          # same host.
+          if ! docker ps --format "{{.Names}}" | grep -qx "cloudmax-backend"; then
+            echo "::warning::cloudmax-backend container not found -- skipping MCP connection seeding."
+            exit 0
+          fi
+          docker cp infra/cloudmax/scripts/seed_mcp_config.py cloudmax-backend:/tmp/seed_mcp_config.py
+          docker exec -e VM_PUBLIC_IP cloudmax-backend python3 /tmp/seed_mcp_config.py \
+            && echo "CloudMax MCP connections seeded (grafana/jaeger)." \
+            || echo "::warning::Failed to seed CloudMax MCP connections -- configure Grafana/Jaeger manually via CloudMax's Settings UI."
+          docker exec cloudmax-backend rm -f /tmp/seed_mcp_config.py
+
+      - name: Health check
+        id: health
+        run: |
+          set -euo pipefail
+          ATTEMPTS=20
+          SLEEP_SECONDS=15
+          for i in $(seq 1 "$ATTEMPTS"); do
+            if curl -fsS -m 10 "http://localhost/health" > /dev/null 2>&1 && \
+               curl -fsSk -m 10 "https://localhost/health" > /dev/null 2>&1; then
+              echo "Health check passed on attempt ${i}."
+              exit 0
+            fi
+            echo "Health check attempt ${i}/${ATTEMPTS} failed, retrying in ${SLEEP_SECONDS}s..."
+            sleep "$SLEEP_SECONDS"
+          done
+          echo "::error::Health check failed after ${ATTEMPTS} attempts. Local demo stack is up but not confirmed healthy."
+          exit 1
+
+      - name: Report demo URL
+        if: ${{ success() }}
+        run: |
+          {
+            echo "## Local demo environment ready (self-hosted: siddhant)"
+            echo ""
+            echo "- **Requested by:** ${{ github.actor }}"
+            echo "- **CloudMax URL:** https://localhost (or https://<this-machine's-LAN-IP> from another device on the same network)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "${{ inputs.deploy_hotel_reservation_app }}" = "true" ]; then
+            {
+              echo ""
+              echo "## fault-injector hotel-reservation-application"
+              echo ""
+              echo "- **URL:** http://localhost:8090"
+              echo "- Grafana: http://localhost:3002 | Jaeger: http://localhost:16686 | Prometheus: http://localhost:9090"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+          if [ "${{ inputs.deploy_hotel_reservation_app }}" = "true" ] && [ "${{ inputs.deploy_fault_injector }}" = "true" ]; then
+            {
+              echo ""
+              echo "## fault-injector platform (Fault Gen UI)"
+              echo ""
+              echo "- **URL:** http://localhost:4009"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
