@@ -509,10 +509,20 @@ jobs:
             echo "::warning::Could not read GF_SECURITY_ADMIN_PASSWORD from hotel-grafana container -- skipping Grafana API key provisioning."
             exit 0
           fi
+          # infra/hotel-app/docker-compose.yml sets GF_SECURITY_ADMIN_USER to
+          # admin@email.com (not the Grafana default "admin") -- every
+          # curl call below must authenticate as that same login, or every
+          # authenticated endpoint (search/serviceaccounts/tokens) 401s.
+          # /api/health doesn't require auth at all, so the readiness loop
+          # below passing proves nothing about whether these credentials are
+          # actually valid -- confirmed via a real failure where the
+          # readiness check passed but every authenticated call below 401'd
+          # because "admin" was hardcoded here instead of "admin@email.com".
+          ADMIN_USER="admin@email.com"
 
           READY=0
           for i in $(seq 1 30); do
-            if curl -sf -m 10 -u "admin:${ADMIN_PW}" http://localhost:3002/api/health >/dev/null 2>&1; then
+            if curl -sf -m 10 -u "${ADMIN_USER}:${ADMIN_PW}" http://localhost:3002/api/health >/dev/null 2>&1; then
               READY=1
               break
             fi
@@ -523,18 +533,18 @@ jobs:
             exit 0
           fi
 
-          SA_ID=$(curl -sf -m 15 -u "admin:${ADMIN_PW}" "http://localhost:3002/api/serviceaccounts/search?query=cloudmax-mcp" \
+          SA_ID=$(curl -sf -m 15 -u "${ADMIN_USER}:${ADMIN_PW}" "http://localhost:3002/api/serviceaccounts/search?query=cloudmax-mcp" \
             | python3 -c "import sys,json; accs=json.load(sys.stdin).get('serviceAccounts',[]); print(accs[0]['id'] if accs else '')")
 
           if [ -z "$SA_ID" ]; then
-            SA_ID=$(curl -sf -m 15 -u "admin:${ADMIN_PW}" -X POST -H "Content-Type: application/json" \
+            SA_ID=$(curl -sf -m 15 -u "${ADMIN_USER}:${ADMIN_PW}" -X POST -H "Content-Type: application/json" \
               -d '{"name":"cloudmax-mcp","role":"Admin"}' \
               http://localhost:3002/api/serviceaccounts \
               | python3 -c "import sys,json; print(json.load(sys.stdin)['id'])")
           fi
 
           TOKEN_NAME="mcp-token-$(date +%s)"
-          GRAFANA_API_KEY=$(curl -sf -m 15 -u "admin:${ADMIN_PW}" -X POST -H "Content-Type: application/json" \
+          GRAFANA_API_KEY=$(curl -sf -m 15 -u "${ADMIN_USER}:${ADMIN_PW}" -X POST -H "Content-Type: application/json" \
             -d "{\"name\":\"${TOKEN_NAME}\"}" \
             "http://localhost:3002/api/serviceaccounts/${SA_ID}/tokens" \
             | python3 -c "import sys,json; print(json.load(sys.stdin)['key'])")
