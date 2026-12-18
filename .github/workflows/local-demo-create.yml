@@ -4,13 +4,14 @@
 # platform, the hotel-reservation-application target app, and the
 # fault-injector chaos engineering platform, all three seeded identically
 # (LLM/embedding config, admin users, sample runbooks, Grafana API key +
-# MCP connections, Elasticsearch hotels index) -- but targeting a
-# self-hosted runner (WSL Ubuntu, label "siddhant") instead of provisioning
-# Azure infrastructure. There is no VM to create: the runner's own host IS
-# the deploy target, so every "az vm run-command invoke --scripts '...'"
-# wrapper from demo-create.yml collapses into a plain shell step here, and
-# actions/checkout@v4 alone is enough to get this repo onto the deploy
-# host -- no separate authenticated git clone needed.
+# MCP connections, Elasticsearch hotels index) -- but targeting one of a
+# pool of self-hosted runners (picked via the runner_label input) instead
+# of provisioning Azure infrastructure. There is no VM to create: the
+# chosen runner's own host IS the deploy target, so every
+# "az vm run-command invoke --scripts '...'" wrapper from demo-create.yml
+# collapses into a plain shell step here, and actions/checkout@v4 alone is
+# enough to get this repo onto the deploy host -- no separate
+# authenticated git clone needed.
 #
 # What's intentionally different from demo-create.yml, and why:
 #   - No Terraform / Azure login / OIDC -- nothing to provision.
@@ -18,31 +19,53 @@
 #     once with openssl and persisted in $HOME/.cloudmax-demo/secrets.env
 #     (chmod 600, outside the git checkout so a clean checkout never wipes
 #     it), reused on every redeploy. See "Ensure local runtime secrets"
-#     below.
+#     below. $HOME is already per-machine, so this needs no further
+#     parameterization as more runners are added.
 #   - No public IP / NSG -- the runner and the deployed stack are the same
-#     machine, so the health check and reported URLs use localhost.
-#   - No demo_name input / no multiple concurrent demos -- all three
-#     compose projects host-publish fixed ports, so only one deployment can
-#     ever run on this box at a time regardless of what you'd call it. The
-#     concurrency group below is pinned to the runner label itself.
+#     machine, so the health check always uses localhost. The *reported*
+#     URL in the summary instead comes from the runner_display_host map
+#     below, since "localhost" is only meaningful to someone sitting at
+#     (or tunneled into) that exact box -- each runner can have a
+#     different real LAN IP/hostname for anyone else to reach it at.
+#   - No demo_name input / no multiple concurrent demos *per runner* -- all
+#     three compose projects host-publish fixed ports, so only one
+#     deployment can ever run on a given box at a time regardless of what
+#     you'd call it. The concurrency group is pinned to runner_label, so
+#     two dispatches targeting the *same* runner queue, while dispatches
+#     targeting *different* runners proceed independently and in parallel.
 #   - Image tag resolution (main -> latest, feature branch -> sha-<commit>)
 #     is kept identical to demo-create.yml -- this is purely a GHCR
 #     tag-selection decision, unrelated to where the stack runs.
 #
-# Prerequisites on the runner (one-time, not managed by this workflow):
+# Adding a new runner to the pool: once it's registered in this repo under
+# self-hosted/linux/x64 plus its own unique custom label, add that label as
+# a new option under runner_label below (both here and in
+# local-demo-destroy.yml, so they stay in lock-step), and add a matching
+# case under "Resolve runner display host" if you want the summary to show
+# something more useful than the fallback (<runner_label>, reachable at
+# its own localhost).
+#
+# Prerequisites on each runner (one-time, not managed by this workflow):
 #   - Docker + Docker Compose v2 installed, and the runner service's user
 #     is in the `docker` group (fault-injector's custom-ui-backend needs
 #     the Docker socket to spawn sibling fault-execution containers).
 #   - Ports 80/443 (cloudmax), 8090/3002/16686/9090/4009 etc. (hotel app +
 #     fault-injector, see their own compose files) free on the host.
 #
-# See demo-destroy-local.yml for the matching teardown.
+# See local-demo-destroy.yml for the matching teardown.
 
 name: Create Local Demo Environment (self-hosted)
 
 on:
   workflow_dispatch:
     inputs:
+      runner_label:
+        description: "Which self-hosted runner to deploy to."
+        required: true
+        type: choice
+        options:
+          - siddhant
+        default: siddhant
       deploy_hotel_reservation_app:
         description: "Also deploy the hotel-reservation-application target app alongside CloudMax, networked so both stacks can reach each other."
         required: false
@@ -72,22 +95,42 @@ permissions:
   contents: read
   packages: read
 
-# Only one deployment can ever be live on this box at a time (fixed
+# Only one deployment can ever be live on a given runner at a time (fixed
 # host-published ports across all three compose projects) -- pin the
-# concurrency group to the runner label itself, not a per-run demo_name
-# like demo-create.yml, so two dispatches always queue instead of racing
-# each other's docker compose / seeding steps.
+# concurrency group to the chosen runner_label, not a per-run demo_name
+# like demo-create.yml, so two dispatches targeting the *same* runner
+# always queue instead of racing each other's docker compose / seeding
+# steps, while dispatches targeting *different* runners run independently.
 concurrency:
-  group: local-demo-create-siddhant
+  group: local-demo-create-${{ inputs.runner_label }}
   cancel-in-progress: false
 
 jobs:
   create:
     name: Deploy local demo stack
-    runs-on: [self-hosted, linux, x64, siddhant]
+    runs-on: [self-hosted, linux, x64, "${{ inputs.runner_label }}"]
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Resolve runner display host
+        id: runner_host
+        run: |
+          # Maps runner_label -> a human-reachable host/IP for the summary
+          # link. localhost is correct for every *job step* in this
+          # workflow (it always runs on the chosen runner's own host), but
+          # is only meaningful in the *summary* to someone sitting at (or
+          # tunneled into) that exact box -- add a case here as each new
+          # runner is onboarded if it has a stable LAN IP/hostname worth
+          # publishing; unlisted runners fall back to a generic note.
+          case "${{ inputs.runner_label }}" in
+            siddhant)
+              echo "display_host=the siddhant machine's localhost (or its LAN IP, from another device on the same network)" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "display_host=the '${{ inputs.runner_label }}' runner's own localhost" >> "$GITHUB_OUTPUT"
+              ;;
+          esac
 
       - name: Resolve branch-based image tag
         id: branch_config
@@ -476,12 +519,14 @@ jobs:
 
       - name: Report demo URL
         if: ${{ success() }}
+        env:
+          DISPLAY_HOST: ${{ steps.runner_host.outputs.display_host }}
         run: |
           {
-            echo "## Local demo environment ready (self-hosted: siddhant)"
+            echo "## Local demo environment ready (self-hosted: ${{ inputs.runner_label }})"
             echo ""
             echo "- **Requested by:** ${{ github.actor }}"
-            echo "- **CloudMax URL:** https://localhost (or https://<this-machine's-LAN-IP> from another device on the same network)"
+            echo "- **CloudMax URL:** https://localhost (reachable at: ${DISPLAY_HOST})"
           } >> "$GITHUB_STEP_SUMMARY"
 
           if [ "${{ inputs.deploy_hotel_reservation_app }}" = "true" ]; then
