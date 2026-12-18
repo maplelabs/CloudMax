@@ -280,7 +280,15 @@ jobs:
             cloudmax-backend python3 /tmp/seed_llm_config.py \
             && echo "CloudMax primary LLM + embedding config seeded." \
             || echo "::warning::Failed to seed CloudMax LLM/embedding config -- configure manually via CloudMax's Settings UI."
-          docker exec cloudmax-backend rm -f /tmp/seed_llm_config.py
+          # cloudmax-backend's image runs as a non-root USER app (see
+          # core/backend/Dockerfile), but `docker cp` always writes into the
+          # container as root regardless of that -- so this file is
+          # root-owned in /tmp, which has the sticky bit set. `docker exec`
+          # without -u root runs as `app`, which the sticky bit blocks from
+          # deleting a file it doesn't own ("Operation not permitted"), even
+          # though the seed itself (run as root above via the same
+          # ownership) already succeeded. Must delete as root to match.
+          docker exec -u root cloudmax-backend rm -f /tmp/seed_llm_config.py
 
       - name: Seed CloudMax admin user
         id: seed_admin_user
@@ -318,7 +326,10 @@ jobs:
           docker exec -e SEED_RUNBOOKS_DIR=/tmp/seed-runbooks cloudmax-backend python3 /tmp/seed_runbooks.py \
             && echo "CloudMax sample runbooks seeded." \
             || echo "::warning::Failed to seed CloudMax sample runbooks -- upload manually via CloudMax's Runbooks page if needed."
-          docker exec cloudmax-backend rm -rf /tmp/seed_runbooks.py /tmp/seed-runbooks
+          # Same root-vs-app ownership mismatch as the LLM config cleanup
+          # above -- docker cp wrote these root-owned, /tmp's sticky bit
+          # blocks the non-root `app` user from deleting them.
+          docker exec -u root cloudmax-backend rm -rf /tmp/seed_runbooks.py /tmp/seed-runbooks
 
       - name: Deploy hotel-reservation-application (optional)
         id: deploy_hotel
@@ -527,7 +538,9 @@ jobs:
           docker exec -e VM_PUBLIC_IP cloudmax-backend python3 /tmp/seed_mcp_config.py \
             && echo "CloudMax MCP connections seeded (grafana/jaeger)." \
             || echo "::warning::Failed to seed CloudMax MCP connections -- configure Grafana/Jaeger manually via CloudMax's Settings UI."
-          docker exec cloudmax-backend rm -f /tmp/seed_mcp_config.py
+          # Same root-vs-app ownership mismatch as the other docker-cp-based
+          # seed steps above -- delete as root to match docker cp's owner.
+          docker exec -u root cloudmax-backend rm -f /tmp/seed_mcp_config.py
 
       - name: Health check
         id: health
