@@ -64,7 +64,7 @@ concurrency:
 jobs:
   destroy:
     name: Tear down local demo stack
-    runs-on: [self-hosted, linux, x64, "${{ inputs.runner_label }}"]
+    runs-on: [self-hosted, linux, "${{ inputs.runner_label }}"]
     steps:
       - name: Checkout
         uses: actions/checkout@v4
