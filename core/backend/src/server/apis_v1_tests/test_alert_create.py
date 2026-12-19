@@ -231,8 +231,10 @@ async def test_dos_protection_alert_name_too_long(client):
     }
     response = await client.post("/v1/alerts", json=payload)
 
+    # The global request-validation handler returns a generic, sanitized
+    # message for all 422s to avoid leaking internal validation details.
     assert response.status_code == 422
-    assert "exceeds maximum length of 500 characters" in response.text
+    assert response.json()["detail"] == "Invalid request payload"
 
 
 async def test_dos_protection_description_too_long(client):
@@ -245,7 +247,7 @@ async def test_dos_protection_description_too_long(client):
     response = await client.post("/v1/alerts", json=payload)
 
     assert response.status_code == 422
-    assert "exceeds maximum length of 500 characters" in response.text
+    assert response.json()["detail"] == "Invalid request payload"
 
 
 async def test_dos_protection_too_many_labels(client):
@@ -259,7 +261,7 @@ async def test_dos_protection_too_many_labels(client):
     response = await client.post("/v1/alerts", json=payload)
 
     assert response.status_code == 422
-    assert "exceeds maximum of 50 keys" in response.text
+    assert response.json()["detail"] == "Invalid request payload"
 
 
 async def test_dos_protection_label_key_too_long(client):
@@ -273,7 +275,7 @@ async def test_dos_protection_label_key_too_long(client):
     response = await client.post("/v1/alerts", json=payload)
 
     assert response.status_code == 422
-    assert "exceeds maximum length of 100 characters" in response.text
+    assert response.json()["detail"] == "Invalid request payload"
 
 
 async def test_dos_protection_label_value_too_long(client):
@@ -287,7 +289,7 @@ async def test_dos_protection_label_value_too_long(client):
     response = await client.post("/v1/alerts", json=payload)
 
     assert response.status_code == 422
-    assert "exceeds maximum length of 500 characters" in response.text
+    assert response.json()["detail"] == "Invalid request payload"
 
 
 async def test_dos_protection_too_many_annotations(client):
@@ -301,7 +303,7 @@ async def test_dos_protection_too_many_annotations(client):
     response = await client.post("/v1/alerts", json=payload)
 
     assert response.status_code == 422
-    assert "exceeds maximum of 50 keys" in response.text
+    assert response.json()["detail"] == "Invalid request payload"
 
 
 # ==================== TRIAGE TRIGGERING TESTS ====================
@@ -396,9 +398,11 @@ async def test_database_commit_failure_returns_500(client, mock_db_session):
     }
     response = await client.post("/v1/alerts", json=payload)
 
-    # Should return 500 error
+    # Should return 500 error. The global HTTP exception handler replaces
+    # the specific detail with a generic message for all 5xx responses to
+    # avoid leaking internal error details.
     assert response.status_code == 500
-    assert "Failed to save alert to database" in response.text
+    assert response.json()["detail"] == "Internal server error"
 
     # Verify rollback was called
     assert mock_db_session.rollback.called

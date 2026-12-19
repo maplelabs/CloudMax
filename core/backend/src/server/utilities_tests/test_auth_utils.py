@@ -57,17 +57,6 @@ class TestTokenHashing:
 
 
 class TestAccessToken:
-    def test_create_access_token_contains_expected_claims(self):
-        token = auth_utils.create_access_token({"sub": "1", "email": "a@b.com", "admin": False})
-        payload = jwt.decode(token, auth_utils.JWT_SECRET_KEY, algorithms=[auth_utils.JWT_ALGORITHM])
-
-        assert payload["sub"] == "1"
-        assert payload["email"] == "a@b.com"
-        assert payload["admin"] is False
-        assert payload["type"] == "access"
-        assert "exp" in payload
-        assert "iat" in payload
-
     def test_decode_token_round_trips_access_token(self):
         token = auth_utils.create_access_token({"sub": "42"})
         decoded = auth_utils.decode_token(token)

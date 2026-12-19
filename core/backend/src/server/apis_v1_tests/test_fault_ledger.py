@@ -240,8 +240,10 @@ async def test_fault_ledger_database_error(client, mock_db_session):
 
     response = await client.put("/v1/fault-ledger/test_session_4", json={})
 
+    # The global HTTP exception handler replaces the specific detail with a
+    # generic message for all 5xx responses to avoid leaking internal errors.
     assert response.status_code == 500
-    assert "commit failed" in response.json()["detail"].lower()
+    assert response.json()["detail"] == "Internal server error"
 
 
 # ========== Tests for POST /v1/fault-ledger endpoint ==========

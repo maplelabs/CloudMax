@@ -633,52 +633,72 @@ async def test_connection(
     logger.info(f"Testing single connection for user: {current_user}")
 
     try:
-        # Parse the raw JSON to determine the correct model type
-        body = await request.json()
+        # Parse the raw JSON body. Malformed JSON should surface as a 422,
+        # not be swallowed into a generic 200 "failed" response.
+        try:
+            body = await request.json()
+        except Exception:
+            raise HTTPException(status_code=422, detail="Invalid JSON in request body")
+
         logger.info(f"Received test connection request with fields: {list(body.keys())}")
 
-        # Determine which model to use based on the presence of specific fields
+        from pydantic import TypeAdapter, ValidationError as PydanticValidationError
+
+        # Determine which model to use based on the presence of specific fields.
+        # Each attempt is wrapped so an invalid/unsupported discriminator value
+        # (e.g. an unknown observability_system, or a connection_config that
+        # doesn't match any known connection type) falls through to the next
+        # candidate model instead of raising an unhandled ValidationError.
         parsed_request = None
 
         # Check for observability system (has 'observability_system' field)
         if 'observability_system' in body:
-            from pydantic import TypeAdapter
             from src.server.models.api.app_config import ObservabilitySystemUnion
 
-            # Use TypeAdapter to validate Union types
-            adapter = TypeAdapter(ObservabilitySystemUnion)
-            parsed_request = adapter.validate_python(body)
-            logger.info(f"Parsed as ObservabilitySystemUnion: {body.get('observability_system')}")
+            try:
+                # Use TypeAdapter to validate Union types
+                adapter = TypeAdapter(ObservabilitySystemUnion)
+                parsed_request = adapter.validate_python(body)
+                logger.info(f"Parsed as ObservabilitySystemUnion: {body.get('observability_system')}")
+            except PydanticValidationError as e:
+                logger.warning(f"Unsupported/invalid observability_system in test-connection request: {e}")
 
-        # Check for generic MCP connection (has 'connection_config' but NOT 'base_url' or 'observability_system')
-        elif 'connection_config' in body and 'base_url' not in body:
+        # Check for generic MCP connection (has 'connection_config' but NOT 'base_url')
+        if parsed_request is None and 'connection_config' in body and 'base_url' not in body:
             from src.server.models.api.connection_test import GenericMcpConnectionTestRequest
-            parsed_request = GenericMcpConnectionTestRequest.model_validate(body)
-            logger.info("Parsed as GenericMcpConnectionTestRequest")
 
-        # Check for code triaging agent (has 'base_url' field)
-        elif 'base_url' in body:
-            from src.server.models.api.app_config import CodeTriagingAgent
-            parsed_request = CodeTriagingAgent.model_validate(body)
-            logger.info("Parsed as CodeTriagingAgent")
-
-        else:
-            # Default to GenericMcpConnectionTestRequest if it has connection_config
-            if 'connection_config' in body:
-                from src.server.models.api.connection_test import GenericMcpConnectionTestRequest
+            try:
                 parsed_request = GenericMcpConnectionTestRequest.model_validate(body)
-                logger.info("Parsed as GenericMcpConnectionTestRequest (default)")
-            else:
+                logger.info("Parsed as GenericMcpConnectionTestRequest")
+            except PydanticValidationError as e:
+                logger.warning(f"Failed to parse as GenericMcpConnectionTestRequest: {e}")
+
+        # Check for code triaging agent (has 'base_url' field), or fall back to it
+        # as a last resort (CodeTriagingAgent ignores unknown fields and defaults
+        # base_url to "", so its own validate_connection() will report a clear
+        # "base_url is required" result instead of a raw validation error).
+        if parsed_request is None:
+            from src.server.models.api.app_config import CodeTriagingAgent
+
+            if 'base_url' in body:
+                parsed_request = CodeTriagingAgent.model_validate(body)
+                logger.info("Parsed as CodeTriagingAgent")
+            elif 'connection_config' not in body and 'observability_system' not in body:
                 return ConnectionTestResponse(
                     success=False,
                     message="Invalid request: must include either 'observability_system', 'connection_config', or 'base_url' field",
                     response_time_ms=0
                 )
+            else:
+                parsed_request = CodeTriagingAgent.model_validate(body)
+                logger.info("Parsed as CodeTriagingAgent (fallback)")
 
         # Use the model's validate_connection method
         result = await parsed_request.validate_connection()
         return result
 
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error testing connection: {str(e)}")
         import traceback

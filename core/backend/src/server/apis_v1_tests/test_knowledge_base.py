@@ -66,8 +66,10 @@ class TestGetKnowledgeBaseInfo:
         finally:
             db_session.execute = original_execute
 
+        # The global HTTP exception handler replaces the specific detail with
+        # a generic message for all 5xx responses to avoid leaking internals.
         assert response.status_code == 500
-        assert "Failed to get knowledge base info" in response.json()["detail"]
+        assert response.json()["detail"] == "Internal server error"
 
     async def test_requires_authentication(self, client):
         from src.server.web import app

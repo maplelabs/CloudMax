@@ -143,7 +143,7 @@ async def mock_auth(request):
     from src.server.apis_v1 import dependencies
 
     # Skip authentication bypass for tests that specifically test authentication
-    if "require_authentication" in request.node.name:
+    if "require_authentication" in request.node.name or "requires_authentication" in request.node.name:
         yield
         return
 
