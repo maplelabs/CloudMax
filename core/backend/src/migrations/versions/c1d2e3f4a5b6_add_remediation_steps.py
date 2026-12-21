@@ -1,9 +1,13 @@
 """Add remediation_steps and remediation_status columns to triages and alert_groups
 
 Revision ID: c1d2e3f4a5b6
-Revises: d2f6a8b1c4e7
+Revises: 6aca1dea6791
 Create Date: 2026-12-12 00:00:00.000000
 
+Rebased onto 6aca1dea6791 (merge of the three previously-disconnected
+alembic heads, #132/#134) instead of d2f6a8b1c4e7 -- d2f6a8b1c4e7 is no
+longer the head on main as of this rebase, and leaving this pointed at it
+would fork main into two heads again the moment this PR merges.
 """
 from typing import Sequence, Union
 
@@ -13,7 +17,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 
 # revision identifiers, used by Alembic.
 revision: str = "c1d2e3f4a5b6"
-down_revision: Union[str, Sequence[str], None] = "d2f6a8b1c4e7"
+down_revision: Union[str, Sequence[str], None] = "6aca1dea6791"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
