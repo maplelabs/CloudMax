@@ -546,11 +546,20 @@ jobs:
               # can still be in progress here. Confirmed via a real failed
               # run: "az: not found" at this exact az login line, because
               # the Azure CLI install script had not finished yet.
-              # cloud-init status --wait blocks until it is actually done
-              # (no-ops immediately on a steady-state/snapshot-restored VM,
-              # since cloud-init already completed on a prior boot and
-              # carries that state over on the copied disk).
-              cloud-init status --wait
+              # NOT using `cloud-init status --wait` here -- confirmed via
+              # live reproduction directly on a real VM that it hangs this
+              # script indefinitely under the exec redirect above: the log
+              # file reliably captures cloud-init's own "status: done" line,
+              # but the very next line (this echo) never runs and the final
+              # DEPLOY_STACK_OK sentinel never reaches the captured output,
+              # even minutes later. An identical redirect with a plain
+              # `sleep` instead works fine and returns in seconds, so this
+              # is specific to however `cloud-init status --wait` itself is
+              # implemented, not the redirect mechanism. Poll cloud-init's
+              # own boot-finished marker file instead (no-ops immediately on
+              # a steady-state/snapshot-restored VM, same as --wait would) --
+              # confirmed working via the same live-reproduction VM.
+              timeout 300 sh -c 'while [ ! -f /var/lib/cloud/instance/boot-finished ]; do sleep 2; done' || { echo "ERROR: cloud-init boot-finished marker never appeared after 300s" >&4; exit 1; }
               echo "STEP: cloud-init done"
 
               # Every external network call below is bounded by `timeout`
