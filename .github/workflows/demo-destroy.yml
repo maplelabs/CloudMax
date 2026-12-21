@@ -101,6 +101,43 @@ jobs:
           TF_VAR_admin_ssh_public_key: ${{ vars.DEMO_ADMIN_SSH_PUBLIC_KEY }}
         run: |
           set -euo pipefail
+
+          # Confirmed via a real failed run (demo_name=remediate): the same
+          # create-side transient 503 (ARM/CRP-Gateway sequence-number
+          # desync, see demo-create.yml's own comments) can leave
+          # azapi_resource.demo_vm's create accepted by Azure but never
+          # recorded in THIS demo's Terraform state (its confirming
+          # read/import failed transiently, same root cause as the
+          # create-side self-heal in demo-create.yml). When that happens,
+          # `terraform destroy` doesn't know the VM exists at all, so it
+          # never asks Azure to delete it -- then fails trying to delete the
+          # NIC/data disk still attached to that un-managed VM:
+          #   Error: ... OperationNotAllowed: Disk ... is attached to VM ...
+          #   Error: ... NicInUse: Network Interface ... is used by ...
+          # Self-healed here the same way as demo-create.yml: if the VM this
+          # demo_name would have created actually exists in Azure but isn't
+          # tracked in this state, import it first so destroy can tear it
+          # down (and release the NIC/disk) in the correct order.
+          VM_ID="/subscriptions/${ARM_SUBSCRIPTION_ID}/resourceGroups/${TF_VAR_resource_group_name}/providers/Microsoft.Compute/virtualMachines/demo-${TF_VAR_demo_name}-vm"
+          if ! terraform state list 2>/dev/null | grep -qx "azapi_resource.demo_vm"; then
+            if az vm show --ids "$VM_ID" >/dev/null 2>&1; then
+              echo "::warning::azapi_resource.demo_vm exists in Azure ($VM_ID) but isn't tracked in this demo's Terraform state -- importing it before destroy so it (and its NIC/disk attachments) can be torn down correctly."
+              IMPORT_OK=false
+              for import_attempt in 1 2 3; do
+                if terraform import -input=false azapi_resource.demo_vm "$VM_ID"; then
+                  IMPORT_OK=true
+                  break
+                fi
+                echo "::warning::terraform import failed on attempt ${import_attempt}/3 -- retrying in 30s..."
+                sleep 30
+              done
+              if [ "$IMPORT_OK" != "true" ]; then
+                echo "::error::Failed to import pre-existing VM ${VM_ID} into state before destroy."
+                exit 1
+              fi
+            fi
+          fi
+
           # Retried for the same reason as demo-create.yml's "Terraform
           # apply" step: Azure's control plane has a confirmed, reproducible
           # transient-fault class (e.g. a 503 OperationNotAllowed polling a
