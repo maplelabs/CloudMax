@@ -4,6 +4,7 @@ Unit tests for triage_remediation/group_remediation_job.py.
 All DB sessions and the RemedyAgent are mocked so these tests run fully
 offline and deterministically.
 """
+from decimal import Decimal
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -61,7 +62,7 @@ async def test_successful_remediation_generation_updates_group_and_folds_cost():
         root_cause_summary="RCA text",
         group_name="db-cascade-incident",
         tokens_used=100,
-        price_usd=1.0,
+        price_usd=Decimal("1.0000"),
     )
     session = make_session(group)
     session.scalars = AsyncMock(return_value=MagicMock(all=MagicMock(return_value=[])))
@@ -82,7 +83,7 @@ async def test_successful_remediation_generation_updates_group_and_folds_cost():
     assert group.remediation_status == Status.SUCCESS.value
     assert group.remediation_steps == plan.model_dump.return_value
     assert group.tokens_used == 150
-    assert group.price_usd == 1.25
+    assert group.price_usd == Decimal("1.0000") + Decimal("0.25")
 
 
 @pytest.mark.asyncio

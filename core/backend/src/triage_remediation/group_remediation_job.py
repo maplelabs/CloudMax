@@ -9,6 +9,7 @@ complete" being visible to the user.
 import asyncio
 import json
 import logging
+from decimal import Decimal
 
 from sqlalchemy import select
 
@@ -86,7 +87,9 @@ async def run_group_remediation_analysis(group_id: int) -> None:
             # tokens_used/price_usd totals so it isn't invisible to the Overview
             # stats page (stats.py sums AlertGroupDBModel.tokens_used/price_usd).
             group.tokens_used = (group.tokens_used or 0) + remedy_result.tokens_used
-            group.price_usd = float(group.price_usd or 0) + remedy_result.price_usd
+            group.price_usd = (
+                group.price_usd or Decimal(0)
+            ) + Decimal(str(remedy_result.price_usd))
             await session.commit()
 
             logger.info(

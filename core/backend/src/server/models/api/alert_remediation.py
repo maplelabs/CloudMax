@@ -1,9 +1,12 @@
 """
 Pydantic models for Alert / Alert Group Remediation Steps API endpoints.
 """
+from datetime import datetime
 from typing import List, Optional
 
 from pydantic import BaseModel, Field
+
+from .enums import RemediationApprovalStatus
 
 
 class RemediationStepResponse(BaseModel):
@@ -16,6 +19,15 @@ class RemediationStepResponse(BaseModel):
     risk_level: str = "medium"
     expected_outcome: Optional[str] = None
     evidence: Optional[str] = None
+
+    # Phase 2: human approval audit trail for this specific step, if any decision
+    # has been recorded yet. None means no human has approved or rejected it.
+    approval_status: Optional[RemediationApprovalStatus] = Field(
+        default=None, description="approved | rejected, or null if not yet reviewed"
+    )
+    approved_by: Optional[str] = Field(default=None, description="Username of the reviewing user")
+    reviewed_at: Optional[datetime] = Field(default=None, description="When the approve/reject decision was made")
+    rejected_reason: Optional[str] = Field(default=None, description="Reason given when rejecting this step")
 
 
 class RemediationStepsResponse(BaseModel):
@@ -30,3 +42,19 @@ class RemediationStepsResponse(BaseModel):
     message: Optional[str] = Field(
         default=None, description="Human-readable status message when no steps are available yet."
     )
+
+
+class RemediationStepRejectRequest(BaseModel):
+    """Request body for rejecting a remediation step."""
+
+    reason: Optional[str] = Field(default=None, description="Optional reason for rejecting this step.")
+
+
+class RemediationStepApprovalResponse(BaseModel):
+    """Response returned after recording an approve/reject decision on a step."""
+
+    step_index: int
+    status: RemediationApprovalStatus
+    approved_by: str
+    reviewed_at: datetime
+    reason: Optional[str] = None

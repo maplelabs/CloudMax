@@ -16,6 +16,8 @@ from src.server.apis_v1.helpers import (
     format_group_root_cause_analysis_content,
     format_remediation_steps_response,
     get_latest_group_evaluation_record,
+    get_remediation_step_approvals,
+    upsert_remediation_step_approval,
 )
 from src.server.models.api.alert_group_list import (
     AlertGroupListRequest,
@@ -28,12 +30,16 @@ from src.server.models.api.alert_group_details import (
 )
 from src.server.models.api.alert_traige import TriageJourneyResponse
 from src.server.models.api.alert_root_cause import TriageRCAResponse
-from src.server.models.api.alert_remediation import RemediationStepsResponse
+from src.server.models.api.alert_remediation import (
+    RemediationStepApprovalResponse,
+    RemediationStepRejectRequest,
+    RemediationStepsResponse,
+)
 from src.server.models.api.alert_triage_evaluation import (
     TriageEvaluationResponse,
     ScoreCriteriaCard,
 )
-from src.server.models.api.enums import Severity, Status
+from src.server.models.api.enums import RemediationApprovalStatus, RemediationSubjectType, Severity, Status
 from src.server.models.api.jobs import JobStatusResponse
 from src.server.models.api.pagination_meta import PaginationMeta
 from src.server.models.api.add_alerts_to_group import AddAlertsToGroupRequest, AddAlertsToGroupResponse
@@ -435,8 +441,10 @@ async def get_alert_group_remediation_steps(
                 detail=f"Alert group with ID '{id}' not found",
             )
 
+        approvals = await get_remediation_step_approvals(session, RemediationSubjectType.GROUP, group.id)
+
         return format_remediation_steps_response(
-            group.remediation_steps, group.remediation_status
+            group.remediation_steps, group.remediation_status, approvals
         )
 
     except HTTPException:
@@ -447,6 +455,103 @@ async def get_alert_group_remediation_steps(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to retrieve remediation steps",
         )
+
+
+async def _get_alert_group_or_404(id: str, session: AsyncSession) -> AlertGroupDBModel:
+    group = await session.scalar(select(AlertGroupDBModel).where(AlertGroupDBModel.id == int(id)))
+    if not group:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Alert group with ID '{id}' not found",
+        )
+    return group
+
+
+async def _record_group_remediation_step_decision(
+    id: str,
+    step_index: int,
+    decision: RemediationApprovalStatus,
+    reason,
+    current_user,
+    session: AsyncSession,
+) -> RemediationStepApprovalResponse:
+    """Shared approve/reject logic for an alert group's remediation step."""
+    group = await _get_alert_group_or_404(id, session)
+
+    steps = (group.remediation_steps or {}).get("steps", [])
+    if step_index < 0 or step_index >= len(steps):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Remediation step {step_index} does not exist for alert group '{id}'",
+        )
+
+    approver = getattr(current_user, "username", None) or str(current_user)
+    approval = await upsert_remediation_step_approval(
+        session, RemediationSubjectType.GROUP, group.id, step_index, decision, approver, reason
+    )
+
+    return RemediationStepApprovalResponse(
+        step_index=step_index,
+        status=RemediationApprovalStatus(approval.status),
+        approved_by=approval.approved_by,
+        reviewed_at=approval.updated_at,
+        reason=approval.reason,
+    )
+
+
+@router.post("/{id}/remediation-steps/{step_index}/approve")
+async def approve_alert_group_remediation_step(
+    id: str,
+    step_index: int,
+    current_user: str = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> RemediationStepApprovalResponse:
+    """
+    Approve a single suggested remediation step for an alert group.
+
+    This only records a human decision - it never executes the step itself.
+
+    Raises:
+        HTTPException: 404 if the alert group or the remediation plan/step doesn't exist.
+    """
+    try:
+        logger.info(f"User {getattr(current_user, 'username', current_user)} approving remediation step "
+                    f"{step_index} for alert group {id}")
+        return await _record_group_remediation_step_decision(
+            id, step_index, RemediationApprovalStatus.APPROVED, None, current_user, session
+        )
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception(f"Failed to approve remediation step {step_index} for alert group {id}")
+        raise HTTPException(status_code=500, detail="Failed to approve remediation step")
+
+
+@router.post("/{id}/remediation-steps/{step_index}/reject")
+async def reject_alert_group_remediation_step(
+    id: str,
+    step_index: int,
+    body: RemediationStepRejectRequest = RemediationStepRejectRequest(),
+    current_user: str = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> RemediationStepApprovalResponse:
+    """
+    Reject a single suggested remediation step for an alert group, optionally with a reason.
+
+    Raises:
+        HTTPException: 404 if the alert group or the remediation plan/step doesn't exist.
+    """
+    try:
+        logger.info(f"User {getattr(current_user, 'username', current_user)} rejecting remediation step "
+                    f"{step_index} for alert group {id}")
+        return await _record_group_remediation_step_decision(
+            id, step_index, RemediationApprovalStatus.REJECTED, body.reason, current_user, session
+        )
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception(f"Failed to reject remediation step {step_index} for alert group {id}")
+        raise HTTPException(status_code=500, detail="Failed to reject remediation step")
 
 
 @router.get("/{id}/triage")

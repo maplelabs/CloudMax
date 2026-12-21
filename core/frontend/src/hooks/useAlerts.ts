@@ -103,6 +103,18 @@ export const fetchRemediationSteps = async (alertId: string): Promise<Remediatio
   return response.data;
 };
 
+export const approveRemediationStep = async ({ alertId, stepIndex }: { alertId: string; stepIndex: number }) => {
+  const response = await apiClient.post(`/alerts/${alertId}/remediation-steps/${stepIndex}/approve`);
+  return response.data;
+};
+
+export const rejectRemediationStep = async (
+  { alertId, stepIndex, reason }: { alertId: string; stepIndex: number; reason?: string }
+) => {
+  const response = await apiClient.post(`/alerts/${alertId}/remediation-steps/${stepIndex}/reject`, { reason });
+  return response.data;
+};
+
 export const startTriage = async (alertId: string): Promise<any> => {
   const response = await apiClient.post(`/alerts/${alertId}/triage`);
   return response.data;
@@ -184,6 +196,29 @@ export const useRemediationSteps = (alertId: string) => {
     gcTime: 0, // Don't keep in cache
     retry: false, // Don't retry on error
     throwOnError: false, // Don't throw errors - handle gracefully
+  });
+};
+
+export const useApproveRemediationStep = (alertId: string) => {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (stepIndex: number) => approveRemediationStep({ alertId, stepIndex }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['remediation-steps', alertId] });
+    },
+  });
+};
+
+export const useRejectRemediationStep = (alertId: string) => {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: ({ stepIndex, reason }: { stepIndex: number; reason?: string }) =>
+      rejectRemediationStep({ alertId, stepIndex, reason }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['remediation-steps', alertId] });
+    },
   });
 };
 

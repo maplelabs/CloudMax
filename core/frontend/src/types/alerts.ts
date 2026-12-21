@@ -93,6 +93,10 @@ export interface RemediationStep {
   risk_level: string;
   expected_outcome?: string | null;
   evidence?: string | null;
+  approval_status?: "approved" | "rejected" | null;
+  approved_by?: string | null;
+  reviewed_at?: string | null;
+  rejected_reason?: string | null;
 }
 
 export interface RemediationStepsResponse {

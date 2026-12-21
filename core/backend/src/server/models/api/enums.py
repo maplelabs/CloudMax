@@ -86,3 +86,15 @@ class ToolResponseType(str, Enum):
     """Tool response types"""
     TEXT = "text"
     JSON = "json"
+
+
+class RemediationSubjectType(str, Enum):
+    """What a remediation plan / approval record belongs to"""
+    ALERT = "alert"  # subject_id refers to triages.id
+    GROUP = "group"  # subject_id refers to alert_groups.id
+
+
+class RemediationApprovalStatus(str, Enum):
+    """Human decision recorded against a single suggested remediation step"""
+    APPROVED = "approved"
+    REJECTED = "rejected"

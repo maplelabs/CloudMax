@@ -1,8 +1,13 @@
-import { ShieldAlert, Terminal, AlertCircle } from "lucide-react";
+import { useState } from "react";
+import { ShieldAlert, Terminal, AlertCircle, Check, X } from "lucide-react";
+import { toast } from "sonner";
 import { Card, CardContent } from "../ui/card";
+import { Button } from "../ui/button";
 import { RemediationStepsResponse } from "../../hooks/useAlertGroupDetails";
+import { useApproveGroupRemediationStep, useRejectGroupRemediationStep } from "../../hooks/useAlertGroupDetails";
 
 interface GroupRemediationStepsTabProps {
+  groupId: string;
   remediation?: RemediationStepsResponse | null;
 }
 
@@ -17,7 +22,33 @@ const riskBadgeClass = (risk: string) => {
   }
 };
 
-export function GroupRemediationStepsTab({ remediation }: GroupRemediationStepsTabProps) {
+export function GroupRemediationStepsTab({ groupId, remediation }: GroupRemediationStepsTabProps) {
+  const [rejectingIndex, setRejectingIndex] = useState<number | null>(null);
+  const [rejectReason, setRejectReason] = useState("");
+
+  const approveStep = useApproveGroupRemediationStep(groupId);
+  const rejectStep = useRejectGroupRemediationStep(groupId);
+
+  const handleApprove = async (stepIndex: number) => {
+    try {
+      await approveStep.mutateAsync(stepIndex);
+      toast.success("Remediation step approved");
+    } catch (error) {
+      toast.error("Failed to approve remediation step");
+    }
+  };
+
+  const handleReject = async (stepIndex: number) => {
+    try {
+      await rejectStep.mutateAsync({ stepIndex, reason: rejectReason || undefined });
+      toast.success("Remediation step rejected");
+      setRejectingIndex(null);
+      setRejectReason("");
+    } catch (error) {
+      toast.error("Failed to reject remediation step");
+    }
+  };
+
   if (!remediation || !remediation.steps || remediation.steps.length === 0) {
     return (
       <Card className="box-shadow rounded-lg mr-2">
@@ -72,6 +103,60 @@ export function GroupRemediationStepsTab({ remediation }: GroupRemediationStepsT
                 {step.evidence && (
                   <p className="text-xs text-muted mt-2 italic">Evidence: {step.evidence}</p>
                 )}
+
+                <div className="mt-3 pt-3 border-t border-border-medium">
+                  {step.approval_status === "approved" ? (
+                    <div className="flex items-center gap-2 text-sm text-success">
+                      <Check className="h-4 w-4" />
+                      <span>Approved by {step.approved_by}</span>
+                    </div>
+                  ) : step.approval_status === "rejected" ? (
+                    <div className="flex items-center gap-2 text-sm text-error">
+                      <X className="h-4 w-4" />
+                      <span>
+                        Rejected by {step.approved_by}
+                        {step.rejected_reason ? ` - ${step.rejected_reason}` : ""}
+                      </span>
+                    </div>
+                  ) : rejectingIndex === idx ? (
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={rejectReason}
+                        onChange={(e) => setRejectReason(e.target.value)}
+                        placeholder="Reason for rejecting (optional)"
+                        className="flex-1 text-sm border border-border-medium rounded-md px-2 py-1 bg-background"
+                      />
+                      <Button size="sm" variant="destructive" onClick={() => handleReject(idx)} disabled={rejectStep.isPending}>
+                        Confirm Reject
+                      </Button>
+                      <Button size="sm" variant="outline" onClick={() => { setRejectingIndex(null); setRejectReason(""); }}>
+                        Cancel
+                      </Button>
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-2">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="text-success border-success hover:bg-success-light"
+                        onClick={() => handleApprove(idx)}
+                        disabled={approveStep.isPending}
+                      >
+                        <Check className="h-4 w-4" /> Approve
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="text-error border-error hover:bg-error-light"
+                        onClick={() => setRejectingIndex(idx)}
+                        disabled={rejectStep.isPending}
+                      >
+                        <X className="h-4 w-4" /> Reject
+                      </Button>
+                    </div>
+                  )}
+                </div>
               </div>
             ))}
           </div>

@@ -222,6 +222,7 @@ export function AlertDetails({ alertId, onBack, defaultTab }: AlertDetailsProps)
 
           <TabsContent value="remediation-steps" className="flex-1 mt-6">
             <RemediationStepsTab
+              alertId={alertId}
               remediation={remediation}
               remediationLoading={remediationLoading}
             />

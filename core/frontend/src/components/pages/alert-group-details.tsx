@@ -257,7 +257,7 @@ export function AlertGroupDetails() {
               </TabsContent>
 
               <TabsContent value="remediation-steps" className="flex-1 mt-6">
-                <GroupRemediationStepsTab remediation={remediationData} />
+                <GroupRemediationStepsTab groupId={groupId || ""} remediation={remediationData} />
               </TabsContent>
 
               <TabsContent value="triage-journey" className="flex-1 overflow-y-auto mt-6">

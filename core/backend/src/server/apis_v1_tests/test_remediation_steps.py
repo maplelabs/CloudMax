@@ -1,0 +1,264 @@
+"""
+Unit tests for remediation steps helpers and the approve/reject endpoint logic
+(alert_remediation / helpers.py / alerts.py / alert_groups.py).
+
+All DB sessions are mocked so these tests run fully offline and
+deterministically, without needing a live Postgres instance.
+"""
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from fastapi import HTTPException
+
+from src.server.apis_v1 import alert_groups, alerts, helpers
+from src.server.models.api.enums import RemediationApprovalStatus, RemediationSubjectType, Status
+
+
+def make_approval_row(subject_type, subject_id, step_index, status_value, approved_by="alice", reason=None):
+    row = MagicMock()
+    row.subject_type = subject_type.value
+    row.subject_id = subject_id
+    row.step_index = step_index
+    row.status = status_value
+    row.approved_by = approved_by
+    row.reason = reason
+    row.updated_at = "2026-12-21T00:00:00Z"
+    return row
+
+
+# ---------------------------------------------------------------------------
+# format_remediation_steps_response
+# ---------------------------------------------------------------------------
+
+def _sample_plan():
+    return {
+        "summary": "Restart the service",
+        "requires_human_approval": True,
+        "steps": [
+            {"title": "Restart pod", "description": "...", "action_type": "restart"},
+            {"title": "Scale up", "description": "...", "action_type": "scale"},
+        ],
+    }
+
+
+def test_format_response_with_no_plan_and_no_status_defaults_to_pending():
+    response = helpers.format_remediation_steps_response(None, None)
+
+    assert response.status == "pending"
+    assert response.steps == []
+    assert response.message is not None
+
+
+def test_format_response_processing_status_message():
+    response = helpers.format_remediation_steps_response(None, Status.PROCESSING)
+
+    assert response.status == "processing"
+    assert "being generated" in response.message
+
+
+def test_format_response_error_status_message():
+    response = helpers.format_remediation_steps_response(None, Status.ERROR)
+
+    assert response.status == "error"
+    assert "Failed" in response.message
+
+
+def test_format_response_with_plan_and_no_approvals_returns_unreviewed_steps():
+    response = helpers.format_remediation_steps_response(_sample_plan(), Status.SUCCESS)
+
+    assert response.status == "success"
+    assert len(response.steps) == 2
+    assert response.steps[0].approval_status is None
+    assert response.steps[0].approved_by is None
+
+
+def test_format_response_merges_approvals_onto_matching_steps():
+    approvals = {
+        0: make_approval_row(RemediationSubjectType.ALERT, 1, 0, "approved", approved_by="alice"),
+        1: make_approval_row(RemediationSubjectType.ALERT, 1, 1, "rejected", approved_by="bob", reason="too risky"),
+    }
+
+    response = helpers.format_remediation_steps_response(_sample_plan(), Status.SUCCESS, approvals)
+
+    assert response.steps[0].approval_status == RemediationApprovalStatus.APPROVED
+    assert response.steps[0].approved_by == "alice"
+    assert response.steps[1].approval_status == RemediationApprovalStatus.REJECTED
+    assert response.steps[1].rejected_reason == "too risky"
+
+
+def test_format_response_works_with_plain_string_group_status():
+    # Alert groups store remediation_status as a plain string, not a Status enum.
+    response = helpers.format_remediation_steps_response(_sample_plan(), "success")
+
+    assert response.status == "success"
+    assert len(response.steps) == 2
+
+
+# ---------------------------------------------------------------------------
+# get_remediation_step_approvals
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_get_remediation_step_approvals_keys_by_step_index():
+    rows = [
+        make_approval_row(RemediationSubjectType.ALERT, 1, 0, "approved"),
+        make_approval_row(RemediationSubjectType.ALERT, 1, 2, "rejected"),
+    ]
+    session = MagicMock()
+    session.scalars = AsyncMock(return_value=MagicMock(all=MagicMock(return_value=rows)))
+
+    result = await helpers.get_remediation_step_approvals(session, RemediationSubjectType.ALERT, 1)
+
+    assert set(result.keys()) == {0, 2}
+    assert result[0].status == "approved"
+    assert result[2].status == "rejected"
+
+
+# ---------------------------------------------------------------------------
+# upsert_remediation_step_approval
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_upsert_creates_new_row_when_none_exists():
+    session = MagicMock()
+    session.scalar = AsyncMock(return_value=None)
+    session.commit = AsyncMock()
+    session.refresh = AsyncMock()
+    added = {}
+    session.add = MagicMock(side_effect=lambda obj: added.setdefault("obj", obj))
+
+    await helpers.upsert_remediation_step_approval(
+        session, RemediationSubjectType.ALERT, 1, 0, RemediationApprovalStatus.APPROVED, "alice"
+    )
+
+    session.add.assert_called_once()
+    created = added["obj"]
+    assert created.subject_type == RemediationSubjectType.ALERT.value
+    assert created.subject_id == 1
+    assert created.step_index == 0
+    assert created.status == RemediationApprovalStatus.APPROVED.value
+    assert created.approved_by == "alice"
+    session.commit.assert_awaited()
+
+
+@pytest.mark.asyncio
+async def test_upsert_updates_existing_row_instead_of_creating_new_one():
+    existing = MagicMock(status="approved", approved_by="alice", reason=None)
+    session = MagicMock()
+    session.scalar = AsyncMock(return_value=existing)
+    session.commit = AsyncMock()
+    session.refresh = AsyncMock()
+    session.add = MagicMock()
+
+    result = await helpers.upsert_remediation_step_approval(
+        session, RemediationSubjectType.ALERT, 1, 0, RemediationApprovalStatus.REJECTED, "bob", "too risky"
+    )
+
+    session.add.assert_not_called()
+    assert result is existing
+    assert existing.status == RemediationApprovalStatus.REJECTED.value
+    assert existing.approved_by == "bob"
+    assert existing.reason == "too risky"
+
+
+# ---------------------------------------------------------------------------
+# Endpoint-level approve/reject decision logic (alert)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_record_alert_remediation_step_decision_404_when_no_plan(monkeypatch):
+    async def fake_resolve(id, session):
+        return RemediationSubjectType.ALERT, None, None, None
+
+    monkeypatch.setattr(alerts, "_resolve_alert_remediation_subject", fake_resolve)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await alerts._record_alert_remediation_step_decision(
+            "1", 0, RemediationApprovalStatus.APPROVED, None, MagicMock(username="alice"), MagicMock()
+        )
+
+    assert exc_info.value.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_record_alert_remediation_step_decision_404_for_out_of_range_step(monkeypatch):
+    async def fake_resolve(id, session):
+        return RemediationSubjectType.ALERT, 1, _sample_plan(), Status.SUCCESS
+
+    monkeypatch.setattr(alerts, "_resolve_alert_remediation_subject", fake_resolve)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await alerts._record_alert_remediation_step_decision(
+            "1", 99, RemediationApprovalStatus.APPROVED, None, MagicMock(username="alice"), MagicMock()
+        )
+
+    assert exc_info.value.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_record_alert_remediation_step_decision_success(monkeypatch):
+    async def fake_resolve(id, session):
+        return RemediationSubjectType.ALERT, 1, _sample_plan(), Status.SUCCESS
+
+    approval_row = make_approval_row(RemediationSubjectType.ALERT, 1, 0, "approved", approved_by="alice")
+
+    async def fake_upsert(session, subject_type, subject_id, step_index, decision, approver, reason):
+        return approval_row
+
+    monkeypatch.setattr(alerts, "_resolve_alert_remediation_subject", fake_resolve)
+    monkeypatch.setattr(alerts, "upsert_remediation_step_approval", fake_upsert)
+
+    result = await alerts._record_alert_remediation_step_decision(
+        "1", 0, RemediationApprovalStatus.APPROVED, None, MagicMock(username="alice"), MagicMock()
+    )
+
+    assert result.step_index == 0
+    assert result.status == RemediationApprovalStatus.APPROVED
+    assert result.approved_by == "alice"
+
+
+# ---------------------------------------------------------------------------
+# Endpoint-level approve/reject decision logic (alert group)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_record_group_remediation_step_decision_404_for_out_of_range_step(monkeypatch):
+    group = MagicMock(id=1, remediation_steps=_sample_plan())
+
+    async def fake_get_group(id, session):
+        return group
+
+    monkeypatch.setattr(alert_groups, "_get_alert_group_or_404", fake_get_group)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await alert_groups._record_group_remediation_step_decision(
+            "1", 5, RemediationApprovalStatus.REJECTED, "nope", MagicMock(username="bob"), MagicMock()
+        )
+
+    assert exc_info.value.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_record_group_remediation_step_decision_success(monkeypatch):
+    group = MagicMock(id=1, remediation_steps=_sample_plan())
+    approval_row = make_approval_row(RemediationSubjectType.GROUP, 1, 1, "rejected", approved_by="bob", reason="nope")
+
+    async def fake_get_group(id, session):
+        return group
+
+    async def fake_upsert(session, subject_type, subject_id, step_index, decision, approver, reason):
+        assert subject_type == RemediationSubjectType.GROUP
+        assert subject_id == 1
+        return approval_row
+
+    monkeypatch.setattr(alert_groups, "_get_alert_group_or_404", fake_get_group)
+    monkeypatch.setattr(alert_groups, "upsert_remediation_step_approval", fake_upsert)
+
+    result = await alert_groups._record_group_remediation_step_decision(
+        "1", 1, RemediationApprovalStatus.REJECTED, "nope", MagicMock(username="bob"), MagicMock()
+    )
+
+    assert result.step_index == 1
+    assert result.status == RemediationApprovalStatus.REJECTED
+    assert result.reason == "nope"
