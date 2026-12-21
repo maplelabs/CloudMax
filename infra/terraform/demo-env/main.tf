@@ -487,6 +487,50 @@ resource "azapi_resource" "demo_vm" {
     ignore_changes = [body.properties.storageProfile.imageReference]
   }
 
+  # Confirmed via a real failed apply: creating this VM can fail ~90s into
+  # the Compute RP's own long-running-operation poll with a transient,
+  # self-inflicted Azure control-plane error --
+  #   GET .../providers/Microsoft.Compute/locations/<region>/operations/<id>
+  #   -> 503, code OperationNotAllowed: "Sequence number in Extended
+  #   Partition Info in root CRP partition is 1 but Gateway is sending
+  #   Sequence number as 0"
+  # -- a known ARM/CRP-Gateway partition-metadata desync bug, not anything
+  # wrong with this resource's own request body, that clears up on its own
+  # within a few minutes.
+  #
+  # The azapi provider's resource-specific `retry` block (which would retry
+  # exactly this LRO-poll failure in-process) and the provider-level
+  # `maximum_busy_retry_attempts` setting both require azapi >= 2.3 --
+  # confirmed unsupported ("Unsupported argument") against this module's
+  # pinned `~> 1.13` constraint (resolves to 1.15.x, whose azapi_resource
+  # schema has no `retry` attribute at all). Deliberately NOT bumping that
+  # constraint to pull in a major version bump of a provider this module
+  # leans on for raw ARM body validation, without being able to regression-
+  # test the other breaking changes a 1.x -> 2.x jump may carry against a
+  # real Azure subscription from here.
+  #
+  # So this specific failure class is instead handled one layer up, in
+  # demo-create.yml: the whole `terraform apply` invocation is wrapped in a
+  # retry loop there. That is actually a STRICTLY BETTER fix than scoping
+  # retry to just this one resource would have been -- this exact
+  # CRP-Gateway desync bug (or the same class of transient 50x) can just as
+  # easily land on the NIC/NSG/disk/role-assignment resources in this same
+  # module, not only the VM, and re-running `apply` is safe/idempotent
+  # against all of them (every resource here is named deterministically
+  # from var.demo_name, per this file's own header comment) -- a failed
+  # apply's already-created resources are simply left as-is and Terraform
+  # converges the rest on the next attempt.
+  #
+  # Still widening this resource's own operation timeout, independent of
+  # the above, so a slow-but-eventually-successful create/update is never
+  # cut off early regardless of which layer ends up absorbing any given
+  # transient failure.
+  timeouts {
+    create = "45m"
+    update = "45m"
+    delete = "30m"
+  }
+
   depends_on = [
     azurerm_network_interface_security_group_association.demo,
   ]

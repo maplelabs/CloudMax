@@ -99,7 +99,29 @@ jobs:
           TF_VAR_resource_group_name: ${{ vars.DEMO_RESOURCE_GROUP }}
           TF_VAR_key_vault_id: ${{ vars.DEMO_KEY_VAULT_ID }}
           TF_VAR_admin_ssh_public_key: ${{ vars.DEMO_ADMIN_SSH_PUBLIC_KEY }}
-        run: terraform destroy -auto-approve
+        run: |
+          set -euo pipefail
+          # Retried for the same reason as demo-create.yml's "Terraform
+          # apply" step: Azure's control plane has a confirmed, reproducible
+          # transient-fault class (e.g. a 503 OperationNotAllowed polling a
+          # resource's long-running operation, a known ARM/CRP-Gateway
+          # desync bug) that can surface on any resource mid-operation and
+          # self-resolves within a few minutes. terraform destroy is safe to
+          # blindly retry -- a partially-completed destroy just leaves fewer
+          # resources in state for the next attempt to finish.
+          MAX_ATTEMPTS=3
+          for attempt in $(seq 1 "$MAX_ATTEMPTS"); do
+            if terraform destroy -auto-approve; then
+              echo "Terraform destroy succeeded on attempt ${attempt}."
+              break
+            fi
+            if [ "$attempt" -eq "$MAX_ATTEMPTS" ]; then
+              echo "::error::Terraform destroy failed after ${MAX_ATTEMPTS} attempts."
+              exit 1
+            fi
+            echo "::warning::Terraform destroy failed on attempt ${attempt}/${MAX_ATTEMPTS} -- retrying is safe (a partial destroy just leaves less to finish next time). Waiting 60s before retrying..."
+            sleep 60
+          done
 
       - name: Azure logout
         if: always()
