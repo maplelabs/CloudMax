@@ -179,10 +179,11 @@ services:
       - cloudmax-network
     restart: unless-stopped
 
-  # Background RQ worker that processes post-triage evaluation jobs --
-  # enqueued by both triager (individual alerts) and grouper (group
-  # triage) once a triage completes successfully, onto the
-  # triages_to_evaluate / group_evaluations queues (see
+  # Background RQ worker that processes post-triage evaluation AND
+  # remediation-generation jobs -- enqueued by both triager (individual
+  # alerts) and grouper (group triage) once a triage completes
+  # successfully, onto the triages_to_evaluate / group_evaluations /
+  # triages_to_remediate / group_remediations queues (see
   # async_workers/evaluator.py, entrypoint.sh's MODE=evaluator case).
   # MISSING from this file previously, same pattern as grouper/triager/
   # job-scheduler above -- confirmed via a real failure: evaluation

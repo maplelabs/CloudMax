@@ -1,0 +1,135 @@
+"""
+Remediation job for alert-group triages.
+
+Runs as a separate RQ job, enqueued only after the parent group triage has
+already committed triage_status=completed, so remedy generation's own LLM
+call never adds to the group triage job's own runtime or delays "triage
+complete" being visible to the user.
+"""
+import asyncio
+import json
+import logging
+
+from sqlalchemy import select
+
+from src.server.apis_v1.dependencies import async_db_session
+from src.server.models.api.enums import Status
+from src.server.models.db import AlertDBModel, AlertGroupDBModel
+from src.server.utilities import get_queue
+from src.triage.agents.remedy_agent import RemedyAgent
+
+logger = logging.getLogger(__name__)
+
+
+async def run_group_remediation_analysis(group_id: int) -> None:
+    """
+    Generate a remediation plan for a completed alert-group triage.
+
+    Args:
+        group_id: Primary key of the AlertGroup record to generate remediation for.
+    """
+    async with async_db_session() as session:
+        group = await session.get(AlertGroupDBModel, group_id)
+        if not group:
+            raise ValueError(f"Alert group {group_id} not found")
+
+        if not group.root_cause_summary:
+            logger.warning(
+                f"group_id={group_id} -> No root cause summary available, skipping remediation"
+            )
+            group.remediation_status = Status.ERROR.value
+            await session.commit()
+            return
+
+        group.remediation_status = Status.PROCESSING.value
+        await session.commit()
+
+        try:
+            alerts = (
+                await session.scalars(
+                    select(AlertDBModel)
+                    .where(AlertDBModel.group_id == group_id)
+                    .order_by(AlertDBModel.created_at.asc())
+                )
+            ).all()
+
+            alerts_context = []
+            for i, alert in enumerate(alerts, 1):
+                payload = alert.payload or {}
+                alerts_context.append(
+                    {
+                        "sequence": i,
+                        "alert_id": alert.id,
+                        "alert_name": alert.alert_name,
+                        "severity": alert.severity.value if alert.severity else "unknown",
+                        "timestamp": alert.created_at.isoformat(),
+                        "source": alert.alert_source,
+                        "labels": payload.get("labels", {}),
+                        "payload": payload,
+                    }
+                )
+
+            remedy_agent = RemedyAgent()
+            alert_context = (
+                f"Alert Group: {group.group_name}\n"
+                f"Total Alerts: {len(alerts)}\n"
+                f"Alerts: {json.dumps(alerts_context, indent=2, default=str)}"
+            )
+            remedy_result = await remedy_agent.generate_remediation_plan(
+                alert_context=alert_context,
+                root_cause_summary=group.root_cause_summary,
+            )
+
+            group.remediation_steps = remedy_result.plan.model_dump()
+            group.remediation_status = Status.SUCCESS.value
+            # Fold the Remedy Agent's own LLM cost into this group's existing
+            # tokens_used/price_usd totals so it isn't invisible to the Overview
+            # stats page (stats.py sums AlertGroupDBModel.tokens_used/price_usd).
+            group.tokens_used = (group.tokens_used or 0) + remedy_result.tokens_used
+            group.price_usd = float(group.price_usd or 0) + remedy_result.price_usd
+            await session.commit()
+
+            logger.info(
+                f"group_id={group_id} -> Generated {len(remedy_result.plan.steps)} remediation step(s), "
+                f"remediation cost: ${remedy_result.price_usd:.4f} ({remedy_result.tokens_used} tokens)"
+            )
+        except Exception:
+            logger.exception(f"group_id={group_id} -> Failed to generate remediation plan")
+            group.remediation_status = Status.ERROR.value
+            await session.commit()
+
+
+def execute_group_remediation_job(group_id: int):
+    """Synchronous RQ entrypoint for alert-group remediation generation."""
+    try:
+        asyncio.run(run_group_remediation_analysis(group_id))
+    except Exception:
+        logger.exception(f"group_id={group_id} -> Failed to execute group remediation job")
+
+
+def enqueue_group_remediation_job(group_id: int) -> str:
+    """
+    Enqueue a remediation-generation job for a completed alert-group triage.
+
+    Args:
+        group_id: Primary key of the AlertGroup record to generate remediation for.
+
+    Returns:
+        RQ job ID for tracking.
+    """
+    try:
+        queue = get_queue("group_remediations")
+
+        job = queue.enqueue(
+            execute_group_remediation_job,
+            group_id=group_id,
+            job_timeout="10m",
+        )
+
+        logger.info(f"group_id={group_id} -> Enqueued group remediation job {job.id}")
+
+        return job.id
+
+    except Exception:
+        logger.exception(f"group_id={group_id} -> Failed to enqueue group remediation job")
+        raise
