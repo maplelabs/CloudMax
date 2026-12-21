@@ -105,4 +105,8 @@ export interface RemediationStepsResponse {
   steps: RemediationStep[];
   requires_human_approval: boolean;
   message?: string | null;
+  // When this specific plan was generated. Echoed back on approve/reject calls so
+  // a decision made against a plan that has since been regenerated is rejected
+  // (409) instead of silently attaching to an unrelated new plan's step.
+  plan_version?: string | null;
 }

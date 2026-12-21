@@ -661,8 +661,11 @@ async def is_remediation_generation_enabled() -> bool:
             config = await get_app_config(db_session, use_cache=False)
             return config.get("remediation_generation_enabled", True)
     except Exception:
+        # Fail CLOSED here (unlike alert_grouping, which fails open): this flag
+        # gates a real LLM call with real $ cost, so a DB read failure should never
+        # silently keep spending money on a flag we couldn't actually check.
         logger.exception(f"Failed to load remediation generation config from database")
-        return True  # Default to enabled
+        return False
 
 
 async def is_alert_grouping_enabled() -> bool:

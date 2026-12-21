@@ -9,6 +9,7 @@ complete" being visible to the user.
 import asyncio
 import json
 import logging
+from datetime import datetime, timezone
 from decimal import Decimal
 
 from sqlalchemy import select
@@ -90,6 +91,7 @@ async def run_group_remediation_analysis(group_id: int) -> None:
 
             group.remediation_steps = remedy_result.plan.model_dump()
             group.remediation_status = Status.SUCCESS.value
+            group.remediation_generated_at = datetime.now(timezone.utc)
 
             # Track the Remedy Agent's own LLM cost in its own dedicated columns
             # (Phase 3) so RCA cost and remediation cost can be reported separately.

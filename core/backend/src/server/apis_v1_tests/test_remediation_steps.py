@@ -5,11 +5,13 @@ Unit tests for remediation steps helpers and the approve/reject endpoint logic
 All DB sessions are mocked so these tests run fully offline and
 deterministically, without needing a live Postgres instance.
 """
+from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from fastapi import HTTPException
+from sqlalchemy.exc import IntegrityError
 
 from src.server.apis_v1 import alert_groups, alerts, helpers
 from src.server.models.api.enums import RemediationApprovalStatus, RemediationSubjectType, Status
@@ -169,7 +171,7 @@ async def test_upsert_updates_existing_row_instead_of_creating_new_one():
 @pytest.mark.asyncio
 async def test_record_alert_remediation_step_decision_404_when_no_plan(monkeypatch):
     async def fake_resolve(id, session):
-        return RemediationSubjectType.ALERT, None, None, None
+        return RemediationSubjectType.ALERT, None, None, None, None
 
     monkeypatch.setattr(alerts, "_resolve_alert_remediation_subject", fake_resolve)
 
@@ -184,7 +186,7 @@ async def test_record_alert_remediation_step_decision_404_when_no_plan(monkeypat
 @pytest.mark.asyncio
 async def test_record_alert_remediation_step_decision_404_for_out_of_range_step(monkeypatch):
     async def fake_resolve(id, session):
-        return RemediationSubjectType.ALERT, 1, _sample_plan(), Status.SUCCESS
+        return RemediationSubjectType.ALERT, 1, _sample_plan(), Status.SUCCESS, None
 
     monkeypatch.setattr(alerts, "_resolve_alert_remediation_subject", fake_resolve)
 
@@ -199,7 +201,7 @@ async def test_record_alert_remediation_step_decision_404_for_out_of_range_step(
 @pytest.mark.asyncio
 async def test_record_alert_remediation_step_decision_success(monkeypatch):
     async def fake_resolve(id, session):
-        return RemediationSubjectType.ALERT, 1, _sample_plan(), Status.SUCCESS
+        return RemediationSubjectType.ALERT, 1, _sample_plan(), Status.SUCCESS, None
 
     approval_row = make_approval_row(RemediationSubjectType.ALERT, 1, 0, "approved", approved_by="alice")
 
@@ -333,12 +335,13 @@ async def test_regenerate_alert_remediation_success_enqueues_job(monkeypatch):
 @pytest.mark.asyncio
 async def test_regenerate_group_remediation_400_when_no_root_cause_summary(monkeypatch):
     group = MagicMock(root_cause_summary=None)
+    session = MagicMock()
+    session.scalar = AsyncMock(return_value=group)
 
     monkeypatch.setattr(alert_groups, "is_remediation_generation_enabled", AsyncMock(return_value=True))
-    monkeypatch.setattr(alert_groups, "_get_alert_group_or_404", AsyncMock(return_value=group))
 
     with pytest.raises(HTTPException) as exc_info:
-        await alert_groups.regenerate_alert_group_remediation_steps("1", MagicMock(username="bob"), MagicMock())
+        await alert_groups.regenerate_alert_group_remediation_steps("1", MagicMock(username="bob"), session)
 
     assert exc_info.value.status_code == 400
 
@@ -346,12 +349,13 @@ async def test_regenerate_group_remediation_400_when_no_root_cause_summary(monke
 @pytest.mark.asyncio
 async def test_regenerate_group_remediation_409_when_already_processing(monkeypatch):
     group = MagicMock(root_cause_summary="RCA text", remediation_status=Status.PROCESSING.value)
+    session = MagicMock()
+    session.scalar = AsyncMock(return_value=group)
 
     monkeypatch.setattr(alert_groups, "is_remediation_generation_enabled", AsyncMock(return_value=True))
-    monkeypatch.setattr(alert_groups, "_get_alert_group_or_404", AsyncMock(return_value=group))
 
     with pytest.raises(HTTPException) as exc_info:
-        await alert_groups.regenerate_alert_group_remediation_steps("1", MagicMock(username="bob"), MagicMock())
+        await alert_groups.regenerate_alert_group_remediation_steps("1", MagicMock(username="bob"), session)
 
     assert exc_info.value.status_code == 409
 
@@ -360,10 +364,10 @@ async def test_regenerate_group_remediation_409_when_already_processing(monkeypa
 async def test_regenerate_group_remediation_success_enqueues_job(monkeypatch):
     group = MagicMock(id=7, root_cause_summary="RCA text", remediation_status=Status.SUCCESS.value)
     session = MagicMock()
+    session.scalar = AsyncMock(return_value=group)
     session.commit = AsyncMock()
 
     monkeypatch.setattr(alert_groups, "is_remediation_generation_enabled", AsyncMock(return_value=True))
-    monkeypatch.setattr(alert_groups, "_get_alert_group_or_404", AsyncMock(return_value=group))
     monkeypatch.setattr(alert_groups, "enqueue_group_remediation_job", MagicMock(return_value="job-456"))
 
     result = await alert_groups.regenerate_alert_group_remediation_steps("1", MagicMock(username="bob"), session)
@@ -372,3 +376,141 @@ async def test_regenerate_group_remediation_success_enqueues_job(monkeypatch):
     assert result.status == Status.QUEUED.value
     assert group.remediation_status == Status.QUEUED.value
     session.commit.assert_awaited()
+
+
+# ---------------------------------------------------------------------------
+# Regenerate TOCTOU fix: row is locked (FOR UPDATE) before the in-progress check
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_regenerate_group_remediation_locks_row_for_update(monkeypatch):
+    group = MagicMock(id=7, root_cause_summary="RCA text", remediation_status=Status.SUCCESS.value)
+    session = MagicMock()
+    session.scalar = AsyncMock(return_value=group)
+    session.commit = AsyncMock()
+
+    monkeypatch.setattr(alert_groups, "is_remediation_generation_enabled", AsyncMock(return_value=True))
+    monkeypatch.setattr(alert_groups, "enqueue_group_remediation_job", MagicMock(return_value="job-456"))
+
+    await alert_groups.regenerate_alert_group_remediation_steps("1", MagicMock(username="bob"), session)
+
+    (stmt,), _ = session.scalar.call_args
+    assert stmt._for_update_arg is not None, "regenerate must SELECT ... FOR UPDATE to avoid a check-then-set race"
+
+
+@pytest.mark.asyncio
+async def test_regenerate_alert_remediation_locks_triage_row_for_update(monkeypatch):
+    alert = MagicMock(group_id=None, id=1)
+    latest_triage = MagicMock(id=42, root_cause_summary="RCA text", remediation_status=Status.SUCCESS)
+    session = MagicMock()
+    session.scalar = AsyncMock(return_value=latest_triage)
+    session.commit = AsyncMock()
+
+    monkeypatch.setattr(alerts, "is_remediation_generation_enabled", AsyncMock(return_value=True))
+    monkeypatch.setattr(alerts, "get_alert_by_id", AsyncMock(return_value=alert))
+    monkeypatch.setattr(alerts, "enqueue_remediation_job", MagicMock(return_value="job-123"))
+
+    await alerts.regenerate_alert_remediation_steps("1", MagicMock(username="alice"), session)
+
+    (stmt,), _ = session.scalar.call_args
+    assert stmt._for_update_arg is not None, "regenerate must SELECT ... FOR UPDATE to avoid a check-then-set race"
+
+
+# ---------------------------------------------------------------------------
+# upsert_remediation_step_approval: double-submit race recovers instead of 500ing
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_upsert_recovers_from_integrity_error_on_concurrent_first_insert():
+    """
+    Two near-simultaneous first-time approvals for the same step can both see
+    `existing is None` and both attempt an INSERT; the loser's commit raises
+    IntegrityError on the unique constraint. upsert should recover by updating
+    the row the winner just created, not propagate a raw 500.
+    """
+    winner_row = MagicMock(status="approved", approved_by="alice", reason=None)
+
+    session = MagicMock()
+    # First lookup (this call): no existing row yet.
+    # Second lookup (after IntegrityError recovery): the winner's row.
+    session.scalar = AsyncMock(side_effect=[None, winner_row])
+    session.add = MagicMock()
+    session.commit = AsyncMock(side_effect=[IntegrityError("insert", {}, Exception("dup")), None])
+    session.rollback = AsyncMock()
+    session.refresh = AsyncMock()
+
+    result = await helpers.upsert_remediation_step_approval(
+        session, RemediationSubjectType.ALERT, 1, 0, RemediationApprovalStatus.REJECTED, "bob", "too risky"
+    )
+
+    session.rollback.assert_awaited_once()
+    assert result is winner_row
+    assert winner_row.status == RemediationApprovalStatus.REJECTED.value
+    assert winner_row.approved_by == "bob"
+    assert winner_row.reason == "too risky"
+
+
+# ---------------------------------------------------------------------------
+# Stale plan_version protection: approve/reject against a regenerated plan 409s
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_record_alert_remediation_step_decision_409_on_stale_plan_version(monkeypatch):
+    current_version = datetime(2026, 12, 21, 1, 0, tzinfo=timezone.utc)
+    stale_version = datetime(2026, 12, 20, 0, 0, tzinfo=timezone.utc)
+
+    async def fake_resolve(id, session):
+        return RemediationSubjectType.ALERT, 1, _sample_plan(), Status.SUCCESS, current_version
+
+    monkeypatch.setattr(alerts, "_resolve_alert_remediation_subject", fake_resolve)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await alerts._record_alert_remediation_step_decision(
+            "1", 0, RemediationApprovalStatus.APPROVED, None, MagicMock(username="alice"), MagicMock(),
+            stale_version,
+        )
+
+    assert exc_info.value.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_record_alert_remediation_step_decision_succeeds_with_matching_plan_version(monkeypatch):
+    current_version = datetime(2026, 12, 21, 1, 0, tzinfo=timezone.utc)
+
+    async def fake_resolve(id, session):
+        return RemediationSubjectType.ALERT, 1, _sample_plan(), Status.SUCCESS, current_version
+
+    approval_row = make_approval_row(RemediationSubjectType.ALERT, 1, 0, "approved", approved_by="alice")
+
+    async def fake_upsert(session, subject_type, subject_id, step_index, decision, approver, reason):
+        return approval_row
+
+    monkeypatch.setattr(alerts, "_resolve_alert_remediation_subject", fake_resolve)
+    monkeypatch.setattr(alerts, "upsert_remediation_step_approval", fake_upsert)
+
+    result = await alerts._record_alert_remediation_step_decision(
+        "1", 0, RemediationApprovalStatus.APPROVED, None, MagicMock(username="alice"), MagicMock(),
+        current_version,
+    )
+
+    assert result.step_index == 0
+
+
+@pytest.mark.asyncio
+async def test_record_group_remediation_step_decision_409_on_stale_plan_version(monkeypatch):
+    current_version = datetime(2026, 12, 21, 1, 0, tzinfo=timezone.utc)
+    stale_version = datetime(2026, 12, 20, 0, 0, tzinfo=timezone.utc)
+    group = MagicMock(id=1, remediation_steps=_sample_plan(), remediation_generated_at=current_version)
+
+    async def fake_get_group(id, session):
+        return group
+
+    monkeypatch.setattr(alert_groups, "_get_alert_group_or_404", fake_get_group)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await alert_groups._record_group_remediation_step_decision(
+            "1", 0, RemediationApprovalStatus.APPROVED, None, MagicMock(username="bob"), MagicMock(),
+            stale_version,
+        )
+
+    assert exc_info.value.status_code == 409

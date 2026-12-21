@@ -42,12 +42,36 @@ class RemediationStepsResponse(BaseModel):
     message: Optional[str] = Field(
         default=None, description="Human-readable status message when no steps are available yet."
     )
+    plan_version: Optional[datetime] = Field(
+        default=None,
+        description=(
+            "When this specific plan was generated. Clients should echo this back on "
+            "approve/reject calls so a decision made against a plan that has since been "
+            "regenerated is rejected (409) instead of silently attaching to an unrelated "
+            "new plan's step at the same index."
+        ),
+    )
 
 
 class RemediationStepRejectRequest(BaseModel):
     """Request body for rejecting a remediation step."""
 
     reason: Optional[str] = Field(default=None, description="Optional reason for rejecting this step.")
+    plan_version: Optional[datetime] = Field(
+        default=None,
+        description="The plan_version the client last fetched; mismatch against the current "
+                     "stored plan returns 409 instead of silently misapplying the decision.",
+    )
+
+
+class RemediationStepApproveRequest(BaseModel):
+    """Request body for approving a remediation step."""
+
+    plan_version: Optional[datetime] = Field(
+        default=None,
+        description="The plan_version the client last fetched; mismatch against the current "
+                     "stored plan returns 409 instead of silently misapplying the decision.",
+    )
 
 
 class RemediationStepApprovalResponse(BaseModel):

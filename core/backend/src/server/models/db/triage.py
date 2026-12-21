@@ -4,7 +4,7 @@ Database model for Alert Triage details.
 This module defines the database table structure for storing alert triage
 analysis information, including job tracking, analysis results, and metadata.
 """
-from sqlalchemy import Column, ForeignKey, Integer, String, Text, Numeric, Enum as SAEnum
+from sqlalchemy import Column, DateTime, ForeignKey, Integer, String, Text, Numeric, Enum as SAEnum
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import relationship
 
@@ -53,6 +53,10 @@ class Triage(TimestampMixin, Base):
     # compatibility with existing stats queries).
     remediation_tokens_used = Column(Integer, nullable=True)
     remediation_price_usd = Column(Numeric(10, 4), nullable=True)
+    # Stamped every time a remediation plan is (re)generated; exposed to clients as
+    # `plan_version` so approve/reject can detect and reject a decision made against
+    # a plan that has since been regenerated out from under the client.
+    remediation_generated_at = Column(DateTime(timezone=True), nullable=True)
     llm_metrics = Column(JSONB, nullable=True, doc="LLM metrics tracker output including latency and call counts")
 
     # Relationships

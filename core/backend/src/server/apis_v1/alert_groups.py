@@ -33,6 +33,7 @@ from src.server.models.api.alert_root_cause import TriageRCAResponse
 from src.server.models.api.alert_remediation import (
     RemediationRegenerateResponse,
     RemediationStepApprovalResponse,
+    RemediationStepApproveRequest,
     RemediationStepRejectRequest,
     RemediationStepsResponse,
 )
@@ -447,7 +448,7 @@ async def get_alert_group_remediation_steps(
         approvals = await get_remediation_step_approvals(session, RemediationSubjectType.GROUP, group.id)
 
         return format_remediation_steps_response(
-            group.remediation_steps, group.remediation_status, approvals
+            group.remediation_steps, group.remediation_status, approvals, group.remediation_generated_at
         )
 
     except HTTPException:
@@ -477,9 +478,21 @@ async def _record_group_remediation_step_decision(
     reason,
     current_user,
     session: AsyncSession,
+    expected_plan_version=None,
 ) -> RemediationStepApprovalResponse:
     """Shared approve/reject logic for an alert group's remediation step."""
     group = await _get_alert_group_or_404(id, session)
+
+    if (
+        expected_plan_version is not None
+        and group.remediation_generated_at is not None
+        and expected_plan_version != group.remediation_generated_at
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="The remediation plan has been regenerated since you last viewed it. "
+                   "Refresh and review the new plan before approving or rejecting.",
+        )
 
     steps = (group.remediation_steps or {}).get("steps", [])
     if step_index < 0 or step_index >= len(steps):
@@ -506,6 +519,7 @@ async def _record_group_remediation_step_decision(
 async def approve_alert_group_remediation_step(
     id: str,
     step_index: int,
+    body: RemediationStepApproveRequest = RemediationStepApproveRequest(),
     current_user: str = Depends(get_current_user),
     session: AsyncSession = Depends(get_db_session),
 ) -> RemediationStepApprovalResponse:
@@ -515,13 +529,14 @@ async def approve_alert_group_remediation_step(
     This only records a human decision - it never executes the step itself.
 
     Raises:
-        HTTPException: 404 if the alert group or the remediation plan/step doesn't exist.
+        HTTPException: 404 if the alert group or the remediation plan/step doesn't exist;
+            409 if `plan_version` is provided and the plan has since been regenerated.
     """
     try:
         logger.info(f"User {getattr(current_user, 'username', current_user)} approving remediation step "
                     f"{step_index} for alert group {id}")
         return await _record_group_remediation_step_decision(
-            id, step_index, RemediationApprovalStatus.APPROVED, None, current_user, session
+            id, step_index, RemediationApprovalStatus.APPROVED, None, current_user, session, body.plan_version
         )
     except HTTPException:
         raise
@@ -542,13 +557,14 @@ async def reject_alert_group_remediation_step(
     Reject a single suggested remediation step for an alert group, optionally with a reason.
 
     Raises:
-        HTTPException: 404 if the alert group or the remediation plan/step doesn't exist.
+        HTTPException: 404 if the alert group or the remediation plan/step doesn't exist;
+            409 if `plan_version` is provided and the plan has since been regenerated.
     """
     try:
         logger.info(f"User {getattr(current_user, 'username', current_user)} rejecting remediation step "
                     f"{step_index} for alert group {id}")
         return await _record_group_remediation_step_decision(
-            id, step_index, RemediationApprovalStatus.REJECTED, body.reason, current_user, session
+            id, step_index, RemediationApprovalStatus.REJECTED, body.reason, current_user, session, body.plan_version
         )
     except HTTPException:
         raise
@@ -582,7 +598,19 @@ async def regenerate_alert_group_remediation_steps(
                 detail="Remediation generation is disabled in system configuration",
             )
 
-        group = await _get_alert_group_or_404(id, session)
+        # Lock the group row for the remainder of this transaction so two
+        # near-simultaneous regenerate calls (double-click, two tabs) can't both
+        # pass the "not already in progress" check before either commits -- the
+        # second transaction blocks here until the first commits/releases the lock,
+        # then re-reads remediation_status as QUEUED and correctly 409s.
+        group = await session.scalar(
+            select(AlertGroupDBModel).where(AlertGroupDBModel.id == int(id)).with_for_update()
+        )
+        if not group:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Alert group with ID '{id}' not found",
+            )
 
         if not group.root_cause_summary:
             raise HTTPException(

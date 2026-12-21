@@ -66,6 +66,10 @@ export interface RemediationStepsResponse {
   steps: RemediationStep[];
   requires_human_approval: boolean;
   message?: string | null;
+  // When this specific plan was generated. Echoed back on approve/reject calls so
+  // a decision made against a plan that has since been regenerated is rejected
+  // (409) instead of silently attaching to an unrelated new plan's step.
+  plan_version?: string | null;
 }
 
 // Fetch functions
@@ -94,15 +98,22 @@ export const fetchGroupRemediationSteps = async (groupId: string): Promise<Remed
   return response.data;
 };
 
-export const approveGroupRemediationStep = async ({ groupId, stepIndex }: { groupId: string; stepIndex: number }) => {
-  const response = await apiClient.post(`/alert-groups/${groupId}/remediation-steps/${stepIndex}/approve`);
+export const approveGroupRemediationStep = async (
+  { groupId, stepIndex, planVersion }: { groupId: string; stepIndex: number; planVersion?: string | null }
+) => {
+  const response = await apiClient.post(
+    `/alert-groups/${groupId}/remediation-steps/${stepIndex}/approve`, { plan_version: planVersion }
+  );
   return response.data;
 };
 
 export const rejectGroupRemediationStep = async (
-  { groupId, stepIndex, reason }: { groupId: string; stepIndex: number; reason?: string }
+  { groupId, stepIndex, reason, planVersion }:
+    { groupId: string; stepIndex: number; reason?: string; planVersion?: string | null }
 ) => {
-  const response = await apiClient.post(`/alert-groups/${groupId}/remediation-steps/${stepIndex}/reject`, { reason });
+  const response = await apiClient.post(
+    `/alert-groups/${groupId}/remediation-steps/${stepIndex}/reject`, { reason, plan_version: planVersion }
+  );
   return response.data;
 };
 
@@ -183,7 +194,8 @@ export const useApproveGroupRemediationStep = (groupId: string) => {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: (stepIndex: number) => approveGroupRemediationStep({ groupId, stepIndex }),
+    mutationFn: ({ stepIndex, planVersion }: { stepIndex: number; planVersion?: string | null }) =>
+      approveGroupRemediationStep({ groupId, stepIndex, planVersion }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['group-remediation-steps', groupId] });
     },
@@ -194,8 +206,9 @@ export const useRejectGroupRemediationStep = (groupId: string) => {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: ({ stepIndex, reason }: { stepIndex: number; reason?: string }) =>
-      rejectGroupRemediationStep({ groupId, stepIndex, reason }),
+    mutationFn: ({ stepIndex, reason, planVersion }:
+      { stepIndex: number; reason?: string; planVersion?: string | null }) =>
+      rejectGroupRemediationStep({ groupId, stepIndex, reason, planVersion }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['group-remediation-steps', groupId] });
     },

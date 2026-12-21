@@ -43,6 +43,9 @@ async def test_remediation_generation_enabled_defaults_true_when_key_missing():
 
 
 @pytest.mark.asyncio
-async def test_remediation_generation_enabled_defaults_true_on_error():
+async def test_remediation_generation_enabled_defaults_false_on_error():
+    # Fails CLOSED (unlike alert_grouping's own default): this flag gates a real LLM
+    # call with real $ cost, so a DB read failure should never silently keep spending
+    # money on a flag we couldn't actually check.
     with patch.object(config_module, "async_db_session", side_effect=RuntimeError("db down")):
-        assert await config_module.is_remediation_generation_enabled() is True
+        assert await config_module.is_remediation_generation_enabled() is False

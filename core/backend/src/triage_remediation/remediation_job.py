@@ -9,6 +9,7 @@ being visible to the user.
 import asyncio
 import json
 import logging
+from datetime import datetime, timezone
 from decimal import Decimal
 
 from src.server.apis_v1.dependencies import async_db_session
@@ -63,6 +64,7 @@ async def run_remediation_analysis(triage_id: int) -> None:
 
             triage_record.remediation_steps = remedy_result.plan.model_dump()
             triage_record.remediation_status = Status.SUCCESS
+            triage_record.remediation_generated_at = datetime.now(timezone.utc)
 
             # Track the Remedy Agent's own LLM cost in its own dedicated columns
             # (Phase 3) so RCA cost and remediation cost can be reported separately.

@@ -12,7 +12,7 @@ from typing import List, Optional, Union, Dict
 
 from fastapi import HTTPException, status
 from sqlalchemy import delete, select
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.server.models.api.alert_traige import TriageAIMessage, TriageToolMessage
@@ -558,6 +558,7 @@ def format_remediation_steps_response(
     remediation_steps: Optional[Dict],
     remediation_status: Optional[object],
     approvals: Optional[Dict[int, RemediationStepApprovalDBModel]] = None,
+    plan_version: Optional[datetime] = None,
 ) -> RemediationStepsResponse:
     """
     Build a RemediationStepsResponse from the stored remediation_steps JSON and status.
@@ -596,6 +597,7 @@ def format_remediation_steps_response(
             summary=remediation_steps.get("summary"),
             steps=steps,
             requires_human_approval=remediation_steps.get("requires_human_approval", True),
+            plan_version=plan_version,
         )
 
     if status_str in ("processing", "in_progress", "queued"):
@@ -648,18 +650,43 @@ async def upsert_remediation_step_approval(
         existing.approved_by = approved_by
         existing.reason = reason
         approval = existing
-    else:
-        approval = RemediationStepApprovalDBModel(
-            subject_type=subject_type.value,
-            subject_id=subject_id,
-            step_index=step_index,
-            status=decision.value,
-            approved_by=approved_by,
-            reason=reason,
-        )
-        session.add(approval)
+        await session.commit()
+        await session.refresh(approval)
+        return approval
 
-    await session.commit()
+    approval = RemediationStepApprovalDBModel(
+        subject_type=subject_type.value,
+        subject_id=subject_id,
+        step_index=step_index,
+        status=decision.value,
+        approved_by=approved_by,
+        reason=reason,
+    )
+    session.add(approval)
+
+    try:
+        await session.commit()
+    except IntegrityError:
+        # Two near-simultaneous first-time approve/reject calls for the same step
+        # (double-click, two tabs) can both see `existing is None` and both attempt
+        # an INSERT; the second one violates the unique (subject_type, subject_id,
+        # step_index) constraint. Recover by rolling back and updating the row the
+        # other request just created, instead of surfacing a raw 500.
+        await session.rollback()
+        approval = await session.scalar(
+            select(RemediationStepApprovalDBModel).where(
+                RemediationStepApprovalDBModel.subject_type == subject_type.value,
+                RemediationStepApprovalDBModel.subject_id == subject_id,
+                RemediationStepApprovalDBModel.step_index == step_index,
+            )
+        )
+        if approval is None:
+            raise
+        approval.status = decision.value
+        approval.approved_by = approved_by
+        approval.reason = reason
+        await session.commit()
+
     await session.refresh(approval)
 
     return approval

@@ -22,8 +22,8 @@ from src.server.models.api.alert_details import AlertDetailResponse
 from src.server.models.api.alert_list import AlertListItem, AlertListRequest, AlertListResponse, validate_custom_time_range
 from src.server.models.api.alert_root_cause import TriageRCAResponse
 from src.server.models.api.alert_remediation import (
-    RemediationRegenerateResponse, RemediationStepApprovalResponse, RemediationStepRejectRequest,
-    RemediationStepsResponse,
+    RemediationRegenerateResponse, RemediationStepApprovalResponse, RemediationStepApproveRequest,
+    RemediationStepRejectRequest, RemediationStepsResponse,
 )
 from src.server.models.api.alert_traige import TriageJourneyResponse
 from src.server.models.api.alert_triage_evaluation import TriageEvaluationResponse, ScoreCriteriaCard
@@ -821,8 +821,8 @@ async def get_alert_remediation_steps(
         logger.info(
             f"Getting remediation steps for alert {id}, user: {current_user}")
 
-        subject_type, subject_id, remediation_steps, remediation_status = await _resolve_alert_remediation_subject(
-            id, session
+        subject_type, subject_id, remediation_steps, remediation_status, plan_version = (
+            await _resolve_alert_remediation_subject(id, session)
         )
 
         if subject_id is None:
@@ -830,7 +830,7 @@ async def get_alert_remediation_steps(
 
         approvals = await get_remediation_step_approvals(session, subject_type, subject_id)
 
-        return format_remediation_steps_response(remediation_steps, remediation_status, approvals)
+        return format_remediation_steps_response(remediation_steps, remediation_status, approvals, plan_version)
 
     except HTTPException:
         raise
@@ -852,8 +852,10 @@ async def _resolve_alert_remediation_subject(id: str, session: AsyncSession):
     Otherwise falls back to the alert's own latest triage's remediation plan.
 
     Returns:
-        (subject_type, subject_id, remediation_steps, remediation_status) -- subject_id
-        is None if there is no remediation plan (or owning record) to report on at all.
+        (subject_type, subject_id, remediation_steps, remediation_status, plan_version) --
+        subject_id is None if there is no remediation plan (or owning record) to report
+        on at all. plan_version is the `remediation_generated_at` timestamp of the
+        currently stored plan (or None), used to detect a stale-plan approve/reject.
     """
     alert = await get_alert_by_id(id, session)
 
@@ -862,7 +864,10 @@ async def _resolve_alert_remediation_subject(id: str, session: AsyncSession):
             select(AlertGroupDBModel).where(AlertGroupDBModel.id == alert.group_id)
         )
         if group:
-            return RemediationSubjectType.GROUP, group.id, group.remediation_steps, group.remediation_status
+            return (
+                RemediationSubjectType.GROUP, group.id, group.remediation_steps,
+                group.remediation_status, group.remediation_generated_at,
+            )
 
     latest_triage = await session.scalar(
         select(TriageDBModel)
@@ -871,9 +876,12 @@ async def _resolve_alert_remediation_subject(id: str, session: AsyncSession):
     )
 
     if not latest_triage:
-        return RemediationSubjectType.ALERT, None, None, None
+        return RemediationSubjectType.ALERT, None, None, None, None
 
-    return RemediationSubjectType.ALERT, latest_triage.id, latest_triage.remediation_steps, latest_triage.remediation_status
+    return (
+        RemediationSubjectType.ALERT, latest_triage.id, latest_triage.remediation_steps,
+        latest_triage.remediation_status, latest_triage.remediation_generated_at,
+    )
 
 
 async def _record_alert_remediation_step_decision(
@@ -883,14 +891,24 @@ async def _record_alert_remediation_step_decision(
     reason: Optional[str],
     current_user,
     session: AsyncSession,
+    expected_plan_version: Optional[datetime] = None,
 ) -> RemediationStepApprovalResponse:
     """Shared approve/reject logic for an individual alert's remediation step."""
-    subject_type, subject_id, remediation_steps, _ = await _resolve_alert_remediation_subject(id, session)
+    subject_type, subject_id, remediation_steps, _, plan_version = await _resolve_alert_remediation_subject(
+        id, session
+    )
 
     if subject_id is None or not remediation_steps:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"No remediation plan found for alert '{id}'",
+        )
+
+    if expected_plan_version is not None and plan_version is not None and expected_plan_version != plan_version:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="The remediation plan has been regenerated since you last viewed it. "
+                   "Refresh and review the new plan before approving or rejecting.",
         )
 
     steps = remediation_steps.get("steps", [])
@@ -918,6 +936,7 @@ async def _record_alert_remediation_step_decision(
 async def approve_alert_remediation_step(
         id: str,
         step_index: int,
+        body: RemediationStepApproveRequest = RemediationStepApproveRequest(),
         current_user: str = Depends(get_current_user),
         session: AsyncSession = Depends(get_db_session),
 ) -> RemediationStepApprovalResponse:
@@ -927,13 +946,14 @@ async def approve_alert_remediation_step(
     This only records a human decision - it never executes the step itself.
 
     Raises:
-        HTTPException: 404 if the alert or the remediation plan/step doesn't exist.
+        HTTPException: 404 if the alert or the remediation plan/step doesn't exist;
+            409 if `plan_version` is provided and the plan has since been regenerated.
     """
     try:
         logger.info(f"User {getattr(current_user, 'username', current_user)} approving remediation step "
                     f"{step_index} for alert {id}")
         return await _record_alert_remediation_step_decision(
-            id, step_index, RemediationApprovalStatus.APPROVED, None, current_user, session
+            id, step_index, RemediationApprovalStatus.APPROVED, None, current_user, session, body.plan_version
         )
     except HTTPException:
         raise
@@ -954,13 +974,14 @@ async def reject_alert_remediation_step(
     Reject a single suggested remediation step for an alert, optionally with a reason.
 
     Raises:
-        HTTPException: 404 if the alert or the remediation plan/step doesn't exist.
+        HTTPException: 404 if the alert or the remediation plan/step doesn't exist;
+            409 if `plan_version` is provided and the plan has since been regenerated.
     """
     try:
         logger.info(f"User {getattr(current_user, 'username', current_user)} rejecting remediation step "
                     f"{step_index} for alert {id}")
         return await _record_alert_remediation_step_decision(
-            id, step_index, RemediationApprovalStatus.REJECTED, body.reason, current_user, session
+            id, step_index, RemediationApprovalStatus.REJECTED, body.reason, current_user, session, body.plan_version
         )
     except HTTPException:
         raise
@@ -999,8 +1020,13 @@ async def regenerate_alert_remediation_steps(
         alert = await get_alert_by_id(id, session)
 
         if alert.group_id:
+            # Lock the group row for the remainder of this transaction so two
+            # near-simultaneous regenerate calls (double-click, two tabs) can't both
+            # pass the "not already in progress" check before either commits --
+            # the second transaction blocks here until the first commits/releases
+            # the lock, then re-reads remediation_status as QUEUED and correctly 409s.
             group = await session.scalar(
-                select(AlertGroupDBModel).where(AlertGroupDBModel.id == alert.group_id)
+                select(AlertGroupDBModel).where(AlertGroupDBModel.id == alert.group_id).with_for_update()
             )
             if not group:
                 raise HTTPException(
@@ -1024,10 +1050,13 @@ async def regenerate_alert_remediation_steps(
             group.remediation_status = Status.QUEUED.value
             await session.commit()
         else:
+            # Same row-lock reasoning as the group branch above, applied to the
+            # triage row.
             latest_triage = await session.scalar(
                 select(TriageDBModel)
                 .where(TriageDBModel.alert_id == alert.id)
                 .order_by(TriageDBModel.created_at.desc())
+                .with_for_update()
             )
             if not latest_triage:
                 raise HTTPException(

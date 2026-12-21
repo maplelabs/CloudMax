@@ -103,15 +103,22 @@ export const fetchRemediationSteps = async (alertId: string): Promise<Remediatio
   return response.data;
 };
 
-export const approveRemediationStep = async ({ alertId, stepIndex }: { alertId: string; stepIndex: number }) => {
-  const response = await apiClient.post(`/alerts/${alertId}/remediation-steps/${stepIndex}/approve`);
+export const approveRemediationStep = async (
+  { alertId, stepIndex, planVersion }: { alertId: string; stepIndex: number; planVersion?: string | null }
+) => {
+  const response = await apiClient.post(
+    `/alerts/${alertId}/remediation-steps/${stepIndex}/approve`, { plan_version: planVersion }
+  );
   return response.data;
 };
 
 export const rejectRemediationStep = async (
-  { alertId, stepIndex, reason }: { alertId: string; stepIndex: number; reason?: string }
+  { alertId, stepIndex, reason, planVersion }:
+    { alertId: string; stepIndex: number; reason?: string; planVersion?: string | null }
 ) => {
-  const response = await apiClient.post(`/alerts/${alertId}/remediation-steps/${stepIndex}/reject`, { reason });
+  const response = await apiClient.post(
+    `/alerts/${alertId}/remediation-steps/${stepIndex}/reject`, { reason, plan_version: planVersion }
+  );
   return response.data;
 };
 
@@ -208,7 +215,8 @@ export const useApproveRemediationStep = (alertId: string) => {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: (stepIndex: number) => approveRemediationStep({ alertId, stepIndex }),
+    mutationFn: ({ stepIndex, planVersion }: { stepIndex: number; planVersion?: string | null }) =>
+      approveRemediationStep({ alertId, stepIndex, planVersion }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['remediation-steps', alertId] });
     },
@@ -219,8 +227,9 @@ export const useRejectRemediationStep = (alertId: string) => {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: ({ stepIndex, reason }: { stepIndex: number; reason?: string }) =>
-      rejectRemediationStep({ alertId, stepIndex, reason }),
+    mutationFn: ({ stepIndex, reason, planVersion }:
+      { stepIndex: number; reason?: string; planVersion?: string | null }) =>
+      rejectRemediationStep({ alertId, stepIndex, reason, planVersion }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['remediation-steps', alertId] });
     },

@@ -34,21 +34,31 @@ export function GroupRemediationStepsTab({ groupId, remediation }: GroupRemediat
 
   const handleApprove = async (stepIndex: number) => {
     try {
-      await approveStep.mutateAsync(stepIndex);
+      await approveStep.mutateAsync({ stepIndex, planVersion: remediation?.plan_version });
       toast.success("Remediation step approved");
-    } catch (error) {
-      toast.error("Failed to approve remediation step");
+    } catch (error: any) {
+      if (error?.response?.status === 409) {
+        toast.error("This plan was regenerated since you last viewed it. Refresh and review the new plan.");
+      } else {
+        toast.error("Failed to approve remediation step");
+      }
     }
   };
 
   const handleReject = async (stepIndex: number) => {
     try {
-      await rejectStep.mutateAsync({ stepIndex, reason: rejectReason || undefined });
+      await rejectStep.mutateAsync({
+        stepIndex, reason: rejectReason || undefined, planVersion: remediation?.plan_version,
+      });
       toast.success("Remediation step rejected");
       setRejectingIndex(null);
       setRejectReason("");
-    } catch (error) {
-      toast.error("Failed to reject remediation step");
+    } catch (error: any) {
+      if (error?.response?.status === 409) {
+        toast.error("This plan was regenerated since you last viewed it. Refresh and review the new plan.");
+      } else {
+        toast.error("Failed to reject remediation step");
+      }
     }
   };
 

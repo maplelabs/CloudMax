@@ -82,6 +82,10 @@ class AlertGroup(TimestampMixin, Base):
     # compatibility with existing stats queries).
     remediation_tokens_used = Column(Integer, nullable=True)
     remediation_price_usd = Column(Numeric(10, 4), nullable=True)
+    # Stamped every time a remediation plan is (re)generated; exposed to clients as
+    # `plan_version` so approve/reject can detect and reject a decision made against
+    # a plan that has since been regenerated out from under the client.
+    remediation_generated_at = Column(TIMESTAMP(timezone=True), nullable=True)
 
     llm_metrics = Column(
         JSONB, nullable=True
