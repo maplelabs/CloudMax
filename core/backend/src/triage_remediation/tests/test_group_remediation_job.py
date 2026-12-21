@@ -30,6 +30,7 @@ def make_session(get_result):
     session = MagicMock()
     session.get = AsyncMock(return_value=get_result)
     session.commit = AsyncMock()
+    session.execute = AsyncMock()
     return session
 
 
@@ -77,13 +78,18 @@ async def test_successful_remediation_generation_updates_group_and_folds_cost():
 
     with patch.object(
         group_remediation_job, "async_db_session", return_value=AsyncSessionCtx(session)
-    ), patch.object(group_remediation_job, "RemedyAgent", return_value=mock_agent):
+    ), patch.object(group_remediation_job, "RemedyAgent", return_value=mock_agent), patch.object(
+        group_remediation_job, "clear_remediation_step_approvals", new=AsyncMock()
+    ) as mock_clear:
         await group_remediation_job.run_group_remediation_analysis(1)
 
     assert group.remediation_status == Status.SUCCESS.value
     assert group.remediation_steps == plan.model_dump.return_value
     assert group.tokens_used == 150
     assert group.price_usd == Decimal("1.0000") + Decimal("0.25")
+    # Regenerating the plan must wipe stale approvals for the (stable) group_id
+    # before the new plan is saved, so old decisions can't leak onto new steps.
+    mock_clear.assert_awaited_once_with(session, group_remediation_job.RemediationSubjectType.GROUP, group.id)
 
 
 @pytest.mark.asyncio

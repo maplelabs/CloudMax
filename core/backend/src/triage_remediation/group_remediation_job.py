@@ -14,7 +14,8 @@ from decimal import Decimal
 from sqlalchemy import select
 
 from src.server.apis_v1.dependencies import async_db_session
-from src.server.models.api.enums import Status
+from src.server.apis_v1.helpers import clear_remediation_step_approvals
+from src.server.models.api.enums import RemediationSubjectType, Status
 from src.server.models.db import AlertDBModel, AlertGroupDBModel
 from src.server.utilities import get_queue
 from src.triage.agents.remedy_agent import RemedyAgent
@@ -80,6 +81,12 @@ async def run_group_remediation_analysis(group_id: int) -> None:
                 alert_context=alert_context,
                 root_cause_summary=group.root_cause_summary,
             )
+
+            # Regenerating a plan for the same group_id must not let the *previous*
+            # plan's approve/reject decisions silently carry over onto the new
+            # plan's steps (group_id, unlike an individual alert's triage_id, stays
+            # the same across remediation regenerations).
+            await clear_remediation_step_approvals(session, RemediationSubjectType.GROUP, group.id)
 
             group.remediation_steps = remedy_result.plan.model_dump()
             group.remediation_status = Status.SUCCESS.value

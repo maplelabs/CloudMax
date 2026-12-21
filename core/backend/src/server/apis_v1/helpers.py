@@ -11,7 +11,7 @@ from datetime import datetime
 from typing import List, Optional, Union, Dict
 
 from fastapi import HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -525,6 +525,33 @@ async def get_remediation_step_approvals(
     ).all()
 
     return {row.step_index: row for row in rows}
+
+
+async def clear_remediation_step_approvals(
+    session: AsyncSession, subject_type: RemediationSubjectType, subject_id: int
+) -> None:
+    """
+    Delete all recorded approve/reject decisions for a subject's remediation plan.
+
+    Must be called by the remediation-generation jobs right before overwriting
+    `remediation_steps` with a freshly generated plan. Without this, a subject
+    whose identifier is reused across regenerations (alert groups keep the same
+    `group.id` every time their remediation plan is regenerated, unlike individual
+    alerts which get a brand new `triage.id` per retriage) would have its *old*
+    plan's approvals silently carried over and misapplied to the *new* plan's
+    steps at the same index, even though those steps describe different actions.
+
+    Args:
+        session: Database session
+        subject_type: Whether the plan belongs to an individual alert triage or a group
+        subject_id: Primary key of the Triage (or AlertGroup) the plan belongs to
+    """
+    await session.execute(
+        delete(RemediationStepApprovalDBModel).where(
+            RemediationStepApprovalDBModel.subject_type == subject_type.value,
+            RemediationStepApprovalDBModel.subject_id == subject_id,
+        )
+    )
 
 
 def format_remediation_steps_response(

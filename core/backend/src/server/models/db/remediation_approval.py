@@ -7,11 +7,9 @@ feature did not implement. One row per (subject, step), upserted whenever a
 human approves or rejects a suggested step. Rows are never created by the
 Remedy Agent itself -- only by an explicit human action via the API.
 """
-from sqlalchemy import Column, ForeignKey, Integer, String, Text, UniqueConstraint
-from sqlalchemy.orm import relationship
+from sqlalchemy import Column, Integer, String, Text, UniqueConstraint
 
 from .base import Base, TimestampMixin
-from ..api.enums import RemediationSubjectType, RemediationApprovalStatus
 
 
 class RemediationStepApproval(Base, TimestampMixin):

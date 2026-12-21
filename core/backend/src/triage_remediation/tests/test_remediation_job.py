@@ -30,6 +30,7 @@ def make_session(get_results):
     session = MagicMock()
     session.get = AsyncMock(side_effect=get_results)
     session.commit = AsyncMock()
+    session.execute = AsyncMock()
     return session
 
 
@@ -84,13 +85,16 @@ async def test_successful_remediation_generation_updates_record_and_folds_cost()
 
     with patch.object(
         remediation_job, "async_db_session", return_value=AsyncSessionCtx(session)
-    ), patch.object(remediation_job, "RemedyAgent", return_value=mock_agent):
+    ), patch.object(remediation_job, "RemedyAgent", return_value=mock_agent), patch.object(
+        remediation_job, "clear_remediation_step_approvals", new=AsyncMock()
+    ) as mock_clear:
         await remediation_job.run_remediation_analysis(1)
 
     assert triage_record.remediation_status == Status.SUCCESS
     assert triage_record.remediation_steps == plan.model_dump.return_value
     assert triage_record.tokens_used == 150
     assert triage_record.price_usd == Decimal("1.0000") + Decimal("0.25")
+    mock_clear.assert_awaited_once_with(session, remediation_job.RemediationSubjectType.ALERT, 1)
 
 
 @pytest.mark.asyncio

@@ -12,7 +12,8 @@ import logging
 from decimal import Decimal
 
 from src.server.apis_v1.dependencies import async_db_session
-from src.server.models.api.enums import Status
+from src.server.apis_v1.helpers import clear_remediation_step_approvals
+from src.server.models.api.enums import RemediationSubjectType, Status
 from src.server.models.db import AlertDBModel, TriageDBModel
 from src.server.utilities import get_queue
 from src.triage.agents.remedy_agent import RemedyAgent
@@ -54,6 +55,11 @@ async def run_remediation_analysis(triage_id: int) -> None:
                 alert_context=alert_context,
                 root_cause_summary=triage_record.root_cause_summary,
             )
+
+            # Each retriage gets a brand new triage_id, so this is mostly defensive
+            # hygiene (no stale approval could otherwise attach to this triage_id),
+            # but keeps this job symmetric with the group remediation job.
+            await clear_remediation_step_approvals(session, RemediationSubjectType.ALERT, triage_id)
 
             triage_record.remediation_steps = remedy_result.plan.model_dump()
             triage_record.remediation_status = Status.SUCCESS
