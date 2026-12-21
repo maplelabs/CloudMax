@@ -306,15 +306,33 @@ jobs:
           ARM_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
           ARM_USE_OIDC: "true"
         run: |
-          terraform init \
-            -backend-config="resource_group_name=${{ vars.TF_STATE_RESOURCE_GROUP }}" \
-            -backend-config="storage_account_name=${{ vars.TF_STATE_STORAGE_ACCOUNT }}" \
-            -backend-config="container_name=tfstate" \
-            -backend-config="key=demo-env/${{ inputs.demo_name }}.tfstate" \
-            -backend-config="use_oidc=true" \
-            -backend-config="client_id=${{ secrets.AZURE_CLIENT_ID }}" \
-            -backend-config="tenant_id=${{ secrets.AZURE_TENANT_ID }}" \
-            -backend-config="subscription_id=${{ secrets.AZURE_SUBSCRIPTION_ID }}"
+          set -euo pipefail
+          # Retried for the same reason as the "Terraform apply" step below:
+          # this talks to both the Azure Storage backend (state) and the
+          # Terraform Registry / provider mirror (provider downloads), either
+          # of which can hit a transient 50x. init is idempotent/safe to
+          # blindly retry -- it never touches the actual demo infrastructure.
+          MAX_ATTEMPTS=3
+          for attempt in $(seq 1 "$MAX_ATTEMPTS"); do
+            if terraform init \
+              -backend-config="resource_group_name=${{ vars.TF_STATE_RESOURCE_GROUP }}" \
+              -backend-config="storage_account_name=${{ vars.TF_STATE_STORAGE_ACCOUNT }}" \
+              -backend-config="container_name=tfstate" \
+              -backend-config="key=demo-env/${{ inputs.demo_name }}.tfstate" \
+              -backend-config="use_oidc=true" \
+              -backend-config="client_id=${{ secrets.AZURE_CLIENT_ID }}" \
+              -backend-config="tenant_id=${{ secrets.AZURE_TENANT_ID }}" \
+              -backend-config="subscription_id=${{ secrets.AZURE_SUBSCRIPTION_ID }}"; then
+              echo "Terraform init succeeded on attempt ${attempt}."
+              break
+            fi
+            if [ "$attempt" -eq "$MAX_ATTEMPTS" ]; then
+              echo "::error::Terraform init failed after ${MAX_ATTEMPTS} attempts."
+              exit 1
+            fi
+            echo "::warning::Terraform init failed on attempt ${attempt}/${MAX_ATTEMPTS} -- retrying in 30s..."
+            sleep 30
+          done
 
       - name: Terraform apply
         id: apply
@@ -332,6 +350,7 @@ jobs:
           TF_VAR_admin_ssh_public_key: ${{ vars.DEMO_ADMIN_SSH_PUBLIC_KEY }}
           TF_VAR_public_ip_name: ${{ steps.branch_config.outputs.public_ip_name }}
         run: |
+          set -euo pipefail
           # TF_VAR_os_disk_snapshot_id / TF_VAR_data_disk_snapshot_id (set in
           # this step's env above) are picked up by Terraform automatically --
           # no -var flags needed. An empty string (no prior snapshot found)
@@ -342,7 +361,43 @@ jobs:
           #
           # Always uses the module's own vm_size default (Standard_F8s_v2) --
           # no per-run override.
-          terraform apply -auto-approve
+          #
+          # Retried as a whole (not just the VM resource) because Azure's own
+          # control plane has a confirmed, reproducible transient-fault class
+          # that can surface on ANY resource mid-apply, not only the VM --
+          # e.g. a real failed run hit a 503 OperationNotAllowed
+          # ("Sequence number in Extended Partition Info in root CRP
+          # partition is 1 but Gateway is sending Sequence number as 0") while
+          # polling the VM creation's own long-running operation, a known
+          # ARM/CRP-Gateway desync bug that clears up on its own within a few
+          # minutes -- not a problem with this module's resource definitions.
+          # The azapi provider's own retry controls (which would otherwise
+          # absorb exactly this at the resource level) require azapi >= 2.3,
+          # confirmed unsupported against this module's pinned `~> 1.13` (see
+          # versions.tf / azapi_resource.demo_vm's own comments in main.tf)
+          # -- so this is instead handled here, one layer up.
+          #
+          # Safe to retry as a plain blind re-run, no state surgery needed:
+          # every resource in this module is named deterministically from
+          # var.demo_name (this module's own header comment) and Terraform
+          # itself is the thing tracking what already succeeded in state --
+          # a failed apply's already-created resources are simply left alone
+          # and the next attempt converges the rest, exactly the same
+          # idempotency property this module already relies on for a
+          # deliberate re-run against an already-provisioned demo.
+          MAX_ATTEMPTS=3
+          for attempt in $(seq 1 "$MAX_ATTEMPTS"); do
+            if terraform apply -auto-approve; then
+              echo "Terraform apply succeeded on attempt ${attempt}."
+              break
+            fi
+            if [ "$attempt" -eq "$MAX_ATTEMPTS" ]; then
+              echo "::error::Terraform apply failed after ${MAX_ATTEMPTS} attempts."
+              exit 1
+            fi
+            echo "::warning::Terraform apply failed on attempt ${attempt}/${MAX_ATTEMPTS} -- this module's resources are all idempotent/deterministically-named, so retrying is safe. Waiting 60s (this failure class is a transient Azure control-plane fault that typically self-resolves within a few minutes) before retrying..."
+            sleep 60
+          done
 
           echo "public_ip=$(terraform output -raw public_ip_address)" >> "$GITHUB_OUTPUT"
           echo "vm_id=$(terraform output -raw vm_id)" >> "$GITHUB_OUTPUT"
@@ -1219,20 +1274,6 @@ jobs:
                 && echo "CloudMax MCP connections seeded (grafana/jaeger)." \
                 || echo "::warning::Failed to seed CloudMax MCP connections -- configure Grafana/Jaeger manually via CloudMax'\''s Settings UI."
               docker exec cloudmax-backend rm -f /tmp/seed_mcp_config.py
-            '
-
-
-              if ! docker ps --format "{{.Names}}" | grep -qx "cloudmax-backend"; then
-                echo "::warning::cloudmax-backend container not found -- skipping MCP connection seeding."
-                exit 0
-              fi
-
-              echo "$PAYLOAD_B64" | base64 -d > /tmp/seed_mcp_config.py
-              docker cp /tmp/seed_mcp_config.py cloudmax-backend:/tmp/seed_mcp_config.py
-              docker exec cloudmax-backend python3 /tmp/seed_mcp_config.py \
-                && echo "CloudMax MCP connections seeded (grafana/jaeger)." \
-                || echo "::warning::Failed to seed CloudMax MCP connections -- configure Grafana/Jaeger manually via CloudMax'\''s Settings UI."
-              rm -f /tmp/seed_mcp_config.py
             '
 
       - name: Health check
