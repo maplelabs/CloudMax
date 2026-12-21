@@ -102,6 +102,9 @@ class AppConfig(TimestampMixin, Base):
     # Alert grouping enabled/disabled flag
     alert_grouping_enabled = Column(Boolean, nullable=False, default=True)
 
+    # Remediation (Remedy Agent) generation enabled/disabled flag
+    remediation_generation_enabled = Column(Boolean, nullable=False, default=True)
+
     # Alert grouping configuration
     alert_grouping_config = Column(
         JSONB,

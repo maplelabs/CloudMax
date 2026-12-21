@@ -1,14 +1,15 @@
 import { useState, useEffect } from "react";
-import { RefreshCw, ChevronLeft, AlertCircle, Activity, FileText, Play, ClipboardCheck } from "lucide-react";
+import { RefreshCw, ChevronLeft, AlertCircle, Activity, FileText, Play, ClipboardCheck, Wrench } from "lucide-react";
 import { Button } from "../ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../ui/tabs";
 import { toast } from "sonner";
-import { useAlert, useRootCauseAnalysis, useTriage, useAlertEvaluation, useStartTriage } from "../../hooks/useAlerts";
+import { useAlert, useRootCauseAnalysis, useTriage, useAlertEvaluation, useStartTriage, useRemediationSteps } from "../../hooks/useAlerts";
 import { useConfig } from "../../hooks/useConfig";
 import { AlertOverviewCard } from "../alert-details/AlertOverviewCard";
 import { AlertLabelsCard } from "../alert-details/AlertLabelsCard";
 import { TechnicalDetailsCard } from "../alert-details/TechnicalDetailsCard";
 import { RootCauseTab } from "../alert-details/RootCauseTab";
+import { RemediationStepsTab } from "../alert-details/RemediationStepsTab";
 import { TriageJourneyTab } from "../alert-details/TriageJourneyTab";
 import { EvaluationTab } from "../alert-details/EvaluationTab";
 
@@ -22,6 +23,7 @@ export function AlertDetails({ alertId, onBack, defaultTab }: AlertDetailsProps)
   // Fetch data using API hooks
   const { data: alert, isLoading: alertLoading, error: alertError, refetch: refetchAlert } = useAlert(alertId);
   const { data: rootCause, isLoading: rootCauseLoading, refetch: refetchRootCause } = useRootCauseAnalysis(alertId);
+  const { data: remediation, isLoading: remediationLoading, refetch: refetchRemediation } = useRemediationSteps(alertId);
   const { data: triage, isLoading: triageLoading, refetch: refetchTriage } = useTriage(alertId);
   const { data: alertEvaluation, isLoading: alertEvaluationLoading, refetch: refetchAlertEvaluation } = useAlertEvaluation(alertId);
 
@@ -81,6 +83,7 @@ export function AlertDetails({ alertId, onBack, defaultTab }: AlertDetailsProps)
     await refetchAlert();
     await refetchTriage();
     await refetchRootCause();
+    await refetchRemediation();
     await refetchAlertEvaluation();
     setRefreshingTab(null);
     toast.success("Triage journey refreshed");
@@ -92,6 +95,7 @@ export function AlertDetails({ alertId, onBack, defaultTab }: AlertDetailsProps)
       await Promise.all([
         refetchAlert(),
         refetchRootCause(),
+        refetchRemediation(),
         refetchTriage(),
         refetchAlertEvaluation()
       ]);
@@ -111,6 +115,7 @@ export function AlertDetails({ alertId, onBack, defaultTab }: AlertDetailsProps)
       await Promise.all([
         refetchAlert(),
         refetchRootCause(),
+        refetchRemediation(),
         refetchTriage(),
         refetchAlertEvaluation()
       ]);
@@ -181,6 +186,10 @@ export function AlertDetails({ alertId, onBack, defaultTab }: AlertDetailsProps)
             <Activity className="h-4 w-4"/>
             Root Cause
           </TabsTrigger>
+          <TabsTrigger value="remediation-steps" className="tab-title-text">
+            <Wrench className="h-4 w-4" />
+            Remediation Steps
+          </TabsTrigger>
           <TabsTrigger value="triage-journey" className="relative tab-title-text">
             <FileText className="h-4 w-4" />
             Triage Journey
@@ -208,6 +217,14 @@ export function AlertDetails({ alertId, onBack, defaultTab }: AlertDetailsProps)
               rootCause={rootCause}
               rootCauseLoading={rootCauseLoading}
               handleManualTriage={handleManualTriage}
+            />
+          </TabsContent>
+
+          <TabsContent value="remediation-steps" className="flex-1 mt-6">
+            <RemediationStepsTab
+              alertId={alertId}
+              remediation={remediation}
+              remediationLoading={remediationLoading}
             />
           </TabsContent>
 

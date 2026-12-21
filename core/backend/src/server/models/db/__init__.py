@@ -8,17 +8,7 @@ from .fault_ledger import (
     FaultLedger as FaultLedgerDBModel,
     FaultLedgerToAlertMapping as FaultLedgerToAlertMappingDBModel,
 )
-from .incident_intelligence import (
-    Incident as IncidentDBModel,
-    IncidentAlert as IncidentAlertDBModel,
-    IncidentOutboxEvent as IncidentOutboxEventDBModel,
-    IncidentTimelineEvent as IncidentTimelineEventDBModel,
-    RunbookProposal as RunbookProposalDBModel,
-    RunbookUsageEvent as RunbookUsageEventDBModel,
-    RunbookVersion as RunbookVersionDBModel,
-    ServiceDeployment as ServiceDeploymentDBModel,
-    TrackedService as TrackedServiceDBModel,
-)
+from .remediation_approval import RemediationStepApproval as RemediationStepApprovalDBModel
 from .runbook import Runbook as RunbookDBModel
 from .triage import Triage as TriageDBModel
 
@@ -31,14 +21,6 @@ __all__ = [
     "AppConfigDBModel",
     "FaultLedgerDBModel",
     "FaultLedgerToAlertMappingDBModel",
-    "IncidentDBModel",
-    "IncidentAlertDBModel",
-    "IncidentOutboxEventDBModel",
-    "IncidentTimelineEventDBModel",
-    "RunbookProposalDBModel",
-    "RunbookUsageEventDBModel",
-    "RunbookVersionDBModel",
-    "ServiceDeploymentDBModel",
-    "TrackedServiceDBModel",
+    "RemediationStepApprovalDBModel",
     "Base",
 ]

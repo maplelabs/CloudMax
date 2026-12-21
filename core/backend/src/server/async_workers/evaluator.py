@@ -25,6 +25,8 @@ def main():
     queue_names = [
         "triages_to_evaluate",
         "group_evaluations",  # Added to process group evaluation jobs
+        "triages_to_remediate",  # Post-triage remediation generation (individual alerts)
+        "group_remediations",  # Post-triage remediation generation (alert groups)
         "default"  # For general background jobs (e.g., Confluence sync)
     ]
 

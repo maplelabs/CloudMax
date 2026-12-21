@@ -54,6 +54,12 @@ class AlertGroup(TimestampMixin, Base):
     )  # pending, in_progress, completed, failed
     triaged_at = Column(TIMESTAMP(timezone=True), nullable=True)
 
+    # Remediation steps (structured JSON produced by the Remedy Agent after triage)
+    remediation_steps = Column(JSONB, nullable=True, doc="Structured RemediationPlan JSON")
+    remediation_status = Column(
+        String(50), nullable=True
+    )  # pending, in_progress, completed, failed
+
     # LangGraph thread ID and RQ job ID (for journey tracking)
     thread_id = Column(
         String(255), nullable=True, index=True
@@ -70,6 +76,17 @@ class AlertGroup(TimestampMixin, Base):
     tokens_used = Column(Integer, nullable=True)
     price_usd = Column(Numeric(10, 4), nullable=True)
     processing_time_sec = Column(Integer, nullable=True)
+
+    # Remedy Agent's own LLM cost, broken out separately from the RCA cost above
+    # (tokens_used/price_usd keep accumulating the combined total for backward
+    # compatibility with existing stats queries).
+    remediation_tokens_used = Column(Integer, nullable=True)
+    remediation_price_usd = Column(Numeric(10, 4), nullable=True)
+    # Stamped every time a remediation plan is (re)generated; exposed to clients as
+    # `plan_version` so approve/reject can detect and reject a decision made against
+    # a plan that has since been regenerated out from under the client.
+    remediation_generated_at = Column(TIMESTAMP(timezone=True), nullable=True)
+
     llm_metrics = Column(
         JSONB, nullable=True
     )  # LLM metrics tracker output including latency and call counts

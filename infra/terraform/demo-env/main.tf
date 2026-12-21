@@ -17,6 +17,15 @@ locals {
     managed-by = "terraform"
     component  = "cloudmax-demo-env"
     demo-name  = var.demo_name
+    # Structural main-demo protection signal (see demo-cleanup-idle.yml and
+    # demo-create.yml/demo-destroy.yml's guard steps): the stable/
+    # stakeholder-facing demo is, by construction, the ONLY demo that ever
+    # binds the shared "cloudmax-vm-ip" (dispatching from main is the only
+    # path that resolves public_ip_name to that value -- every other branch
+    # always gets a fresh per-demo IP). Tagging the VM with which IP it
+    # actually uses lets callers identify "is this the main demo?" from the
+    # live resource itself, with no separate repo variable to keep in sync.
+    public-ip-name = var.public_ip_name
   })
 
   # Bootstrap vs. steady-state: restore from snapshot if one was supplied,
@@ -369,9 +378,32 @@ resource "azapi_resource" "demo_vm" {
                     "containerd-snapshotter": false
                   }
                 }
+          # Azure CLI install is split into a bounded download + bounded
+          # execute, each wrapped in `timeout`, with one bounded retry on
+          # failure -- NOT unbounded `curl | bash`. Confirmed via a real
+          # failed demo-create.yml run: `cloud-init status --wait` (the
+          # first line of the deploy script) never returned -- zero output
+          # afterward, not even `az login`'s own output, across all 3 of
+          # that step's retry attempts -- meaning cloud-init itself was
+          # genuinely hung, not just slow (a real retry would have shown
+          # progress on a later attempt). The unbounded `curl -sL ... | bash`
+          # here was the only runcmd step capable of blocking indefinitely
+          # (network/mirror stall reaching aka.ms or packages.microsoft.com,
+          # or an apt/dpkg lock held by something like unattended-upgrades
+          # inside that installer script) -- `cloud-init status --wait` can
+          # never return while a runcmd step is still blocked. Bounding each
+          # half at 5 minutes guarantees this step always finishes (success
+          # or failure) within 10 minutes, so `cloud-init status --wait`
+          # always returns and demo-create.yml's own retry loop gets a
+          # genuine chance to work as designed, instead of retrying a hang
+          # that can never resolve itself.
           runcmd:
             - systemctl enable --now docker
-            - curl -sL https://aka.ms/InstallAzureCLIDeb | bash
+            - timeout 300 curl -sL https://aka.ms/InstallAzureCLIDeb -o /tmp/install-azure-cli.sh
+            - >-
+              timeout 300 bash /tmp/install-azure-cli.sh ||
+              (sleep 10 && timeout 300 bash /tmp/install-azure-cli.sh) ||
+              echo "WARNING: Azure CLI install failed after retry -- az login/keyvault commands in demo-create.yml will fail until this VM's Azure CLI is installed manually."
           CLOUDINIT
         )
         linuxConfiguration = {

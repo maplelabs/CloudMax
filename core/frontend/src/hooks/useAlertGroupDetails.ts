@@ -52,6 +52,32 @@ export interface GroupEvaluation {
   status?: string;
 }
 
+export interface RemediationStep {
+  title: string;
+  description: string;
+  action_type: string;
+  command?: string | null;
+  risk_level: string;
+  expected_outcome?: string | null;
+  evidence?: string | null;
+  approval_status?: "approved" | "rejected" | null;
+  approved_by?: string | null;
+  reviewed_at?: string | null;
+  rejected_reason?: string | null;
+}
+
+export interface RemediationStepsResponse {
+  status: string;
+  summary?: string | null;
+  steps: RemediationStep[];
+  requires_human_approval: boolean;
+  message?: string | null;
+  // When this specific plan was generated. Echoed back on approve/reject calls so
+  // a decision made against a plan that has since been regenerated is rejected
+  // (409) instead of silently attaching to an unrelated new plan's step.
+  plan_version?: string | null;
+}
+
 // Fetch functions
 export const fetchAlertGroupById = async (id: string): Promise<AlertGroupDetail> => {
   const response = await apiClient.get(`/alert-groups/${id}`);
@@ -77,6 +103,35 @@ export const fetchGroupRootCause = async (groupId: string): Promise<RootCauseAna
 
 export const fetchGroupEvaluation = async (groupId: string): Promise<GroupEvaluation> => {
   const response = await apiClient.get(`/alert-groups/${groupId}/evaluation`);
+  return response.data;
+};
+
+export const fetchGroupRemediationSteps = async (groupId: string): Promise<RemediationStepsResponse> => {
+  const response = await apiClient.get(`/alert-groups/${groupId}/remediation-steps`);
+  return response.data;
+};
+
+export const approveGroupRemediationStep = async (
+  { groupId, stepIndex, planVersion }: { groupId: string; stepIndex: number; planVersion?: string | null }
+) => {
+  const response = await apiClient.post(
+    `/alert-groups/${groupId}/remediation-steps/${stepIndex}/approve`, { plan_version: planVersion }
+  );
+  return response.data;
+};
+
+export const rejectGroupRemediationStep = async (
+  { groupId, stepIndex, reason, planVersion }:
+    { groupId: string; stepIndex: number; reason?: string; planVersion?: string | null }
+) => {
+  const response = await apiClient.post(
+    `/alert-groups/${groupId}/remediation-steps/${stepIndex}/reject`, { reason, plan_version: planVersion }
+  );
+  return response.data;
+};
+
+export const regenerateGroupRemediationSteps = async (groupId: string) => {
+  const response = await apiClient.post(`/alert-groups/${groupId}/remediation-steps/regenerate`);
   return response.data;
 };
 
@@ -135,6 +190,52 @@ export const useGroupEvaluation = (groupId: string) => {
     enabled: !!groupId,
     staleTime: 0,
     gcTime: 0,
+  });
+};
+
+export const useGroupRemediationSteps = (groupId: string) => {
+  return useQuery({
+    queryKey: ['group-remediation-steps', groupId],
+    queryFn: () => fetchGroupRemediationSteps(groupId),
+    enabled: !!groupId,
+    staleTime: 0,
+    gcTime: 0,
+  });
+};
+
+export const useApproveGroupRemediationStep = (groupId: string) => {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: ({ stepIndex, planVersion }: { stepIndex: number; planVersion?: string | null }) =>
+      approveGroupRemediationStep({ groupId, stepIndex, planVersion }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['group-remediation-steps', groupId] });
+    },
+  });
+};
+
+export const useRejectGroupRemediationStep = (groupId: string) => {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: ({ stepIndex, reason, planVersion }:
+      { stepIndex: number; reason?: string; planVersion?: string | null }) =>
+      rejectGroupRemediationStep({ groupId, stepIndex, reason, planVersion }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['group-remediation-steps', groupId] });
+    },
+  });
+};
+
+export const useRegenerateGroupRemediationSteps = (groupId: string) => {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: () => regenerateGroupRemediationSteps(groupId),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['group-remediation-steps', groupId] });
+    },
   });
 };
 

@@ -33,7 +33,12 @@ class AsyncCheckpointerCtx:
 @pytest.mark.asyncio
 async def test_cleanup_returns_zero_stats_when_no_triage_ids():
     stats = await cleanup_job.cleanup_triages_and_checkpoints([])
-    assert stats == {"triages_deleted": 0, "checkpoints_deleted": 0, "errors": 0}
+    assert stats == {
+        "triages_deleted": 0,
+        "checkpoints_deleted": 0,
+        "remediation_approvals_deleted": 0,
+        "errors": 0,
+    }
 
 
 @pytest.mark.asyncio
@@ -44,8 +49,9 @@ async def test_cleanup_deletes_triages_and_checkpoints():
     thread_session.execute = AsyncMock(return_value=thread_result)
 
     delete_session = MagicMock()
-    delete_result = MagicMock(rowcount=1)
-    delete_session.execute = AsyncMock(return_value=delete_result)
+    approvals_delete_result = MagicMock(rowcount=2)
+    triage_delete_result = MagicMock(rowcount=1)
+    delete_session.execute = AsyncMock(side_effect=[approvals_delete_result, triage_delete_result])
     delete_session.commit = AsyncMock()
 
     sessions = [AsyncSessionCtx(thread_session), AsyncSessionCtx(delete_session)]
@@ -61,9 +67,13 @@ async def test_cleanup_deletes_triages_and_checkpoints():
         stats = await cleanup_job.cleanup_triages_and_checkpoints([1])
 
     assert stats["triages_deleted"] == 1
+    assert stats["remediation_approvals_deleted"] == 2
     assert stats["checkpoints_deleted"] == 1
     assert stats["errors"] == 0
     mock_checkpointer.adelete_thread.assert_awaited_once_with("thread-1")
+    # Both the approvals delete and the triage delete must run in the same
+    # transaction/session, not leave orphaned remediation_step_approvals behind.
+    assert delete_session.execute.await_count == 2
 
 
 @pytest.mark.asyncio
@@ -74,8 +84,9 @@ async def test_cleanup_skips_checkpoint_cleanup_when_conn_string_missing():
     thread_session.execute = AsyncMock(return_value=thread_result)
 
     delete_session = MagicMock()
-    delete_result = MagicMock(rowcount=1)
-    delete_session.execute = AsyncMock(return_value=delete_result)
+    approvals_delete_result = MagicMock(rowcount=0)
+    triage_delete_result = MagicMock(rowcount=1)
+    delete_session.execute = AsyncMock(side_effect=[approvals_delete_result, triage_delete_result])
     delete_session.commit = AsyncMock()
 
     sessions = [AsyncSessionCtx(thread_session), AsyncSessionCtx(delete_session)]
