@@ -418,8 +418,23 @@ jobs:
               RES_ID="$(echo "$BLOCK" | grep -m1 -oP '"\K/subscriptions/[^"]+(?="$)')"
               if [ -n "$RES_ADDR" ] && [ -n "$RES_ID" ]; then
                 echo "::warning::Terraform apply failed on attempt ${attempt}/${MAX_ATTEMPTS} with 'Resource already exists' for ${RES_ADDR} -- a prior attempt created it in Azure but failed before recording it in state (see this step's own comment above). Importing ${RES_ID} into state before retrying..."
-                if ! terraform import -input=false "$RES_ADDR" "$RES_ID"; then
-                  echo "::error::Failed to import pre-existing resource ${RES_ADDR} (${RES_ID}) into state."
+                # `terraform import` itself does a GET to read the resource
+                # back before writing it to state -- confirmed on a real run
+                # that this GET can hit the exact same transient 503 as
+                # everything else here, failing the import outright. Retried
+                # the same way as apply/init above rather than failing the
+                # whole pipeline over what's still just a transient read.
+                IMPORT_OK=false
+                for import_attempt in 1 2 3; do
+                  if terraform import -input=false "$RES_ADDR" "$RES_ID"; then
+                    IMPORT_OK=true
+                    break
+                  fi
+                  echo "::warning::terraform import failed on attempt ${import_attempt}/3 -- retrying in 30s..."
+                  sleep 30
+                done
+                if [ "$IMPORT_OK" != "true" ]; then
+                  echo "::error::Failed to import pre-existing resource ${RES_ADDR} (${RES_ID}) into state after 3 attempts."
                   exit 1
                 fi
                 continue
