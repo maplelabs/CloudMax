@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from src.server.async_workers import group_triage_job
+from src.server.models.api.enums import Status
 
 
 class AsyncSessionCtx:
@@ -96,6 +97,110 @@ async def test_execute_group_triage_job_success_path_enqueues_evaluation():
 
     assert group.triage_status == "completed"
     mock_enqueue_eval.assert_called_once_with(group_id=1)
+
+
+@pytest.mark.asyncio
+async def test_execute_group_triage_job_enqueues_remediation_when_enabled():
+    group = MagicMock(triage_status="queued", id=1, alerts=[])
+    alert = MagicMock(id=1)
+
+    session1 = MagicMock()
+    result1 = MagicMock()
+    result1.scalar_one_or_none.return_value = group
+    session1.execute = AsyncMock(return_value=result1)
+    session1.commit = AsyncMock()
+
+    session2 = MagicMock()
+    result2 = MagicMock()
+    result2.scalar_one_or_none.return_value = group
+    session2.execute = AsyncMock(return_value=result2)
+    session2.scalar = AsyncMock(return_value=None)
+    session2.scalars = AsyncMock(return_value=[alert])
+    session2.commit = AsyncMock()
+    session2.add = MagicMock()
+    session2.flush = AsyncMock()
+
+    triage_result = {
+        "root_cause_summary": "summary",
+        "tokens_used": 10,
+        "price_usd": 0.1,
+        "processing_time_sec": 5,
+        "llm_metrics": {},
+    }
+
+    with patch.object(
+        group_triage_job,
+        "async_db_session",
+        side_effect=[AsyncSessionCtx(session1), AsyncSessionCtx(session2)],
+    ), patch.object(
+        group_triage_job, "triage_alert_group", new=AsyncMock(return_value=triage_result)
+    ), patch.object(
+        group_triage_job, "is_remediation_generation_enabled", new=AsyncMock(return_value=True)
+    ), patch(
+        "src.server.utilities.config.is_chaos_system_enabled",
+        new=AsyncMock(return_value=False),
+    ), patch(
+        "src.triage_evaluation.enqueue_group_evaluation_job",
+        return_value="eval-job-1",
+    ), patch(
+        "src.triage_remediation.enqueue_group_remediation_job", return_value="remediation-job-1"
+    ) as mock_enqueue_remediation:
+        await group_triage_job.execute_group_triage_job_async(1, "thread-1")
+
+    mock_enqueue_remediation.assert_called_once_with(group_id=1)
+    assert group.remediation_status == Status.QUEUED.value
+
+
+@pytest.mark.asyncio
+async def test_execute_group_triage_job_skips_remediation_when_disabled():
+    group = MagicMock(triage_status="queued", id=1, alerts=[])
+    alert = MagicMock(id=1)
+
+    session1 = MagicMock()
+    result1 = MagicMock()
+    result1.scalar_one_or_none.return_value = group
+    session1.execute = AsyncMock(return_value=result1)
+    session1.commit = AsyncMock()
+
+    session2 = MagicMock()
+    result2 = MagicMock()
+    result2.scalar_one_or_none.return_value = group
+    session2.execute = AsyncMock(return_value=result2)
+    session2.scalar = AsyncMock(return_value=None)
+    session2.scalars = AsyncMock(return_value=[alert])
+    session2.commit = AsyncMock()
+    session2.add = MagicMock()
+    session2.flush = AsyncMock()
+
+    triage_result = {
+        "root_cause_summary": "summary",
+        "tokens_used": 10,
+        "price_usd": 0.1,
+        "processing_time_sec": 5,
+        "llm_metrics": {},
+    }
+
+    with patch.object(
+        group_triage_job,
+        "async_db_session",
+        side_effect=[AsyncSessionCtx(session1), AsyncSessionCtx(session2)],
+    ), patch.object(
+        group_triage_job, "triage_alert_group", new=AsyncMock(return_value=triage_result)
+    ), patch.object(
+        group_triage_job, "is_remediation_generation_enabled", new=AsyncMock(return_value=False)
+    ), patch(
+        "src.server.utilities.config.is_chaos_system_enabled",
+        new=AsyncMock(return_value=False),
+    ), patch(
+        "src.triage_evaluation.enqueue_group_evaluation_job",
+        return_value="eval-job-1",
+    ), patch(
+        "src.triage_remediation.enqueue_group_remediation_job"
+    ) as mock_enqueue_remediation:
+        await group_triage_job.execute_group_triage_job_async(1, "thread-1")
+
+    mock_enqueue_remediation.assert_not_called()
+    assert group.remediation_status != Status.QUEUED.value
 
 
 @pytest.mark.asyncio

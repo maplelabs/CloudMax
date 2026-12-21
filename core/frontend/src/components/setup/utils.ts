@@ -253,7 +253,8 @@ export const mapApiToComponentConfig = (apiConfig: ApiConfigResponse): SetupConf
     } : undefined,
     orchestratorAgents: apiConfig.orchestrator_agents,
     automaticTriage: apiConfig.automatic_triage ?? false,
-    alertGroupingEnabled: apiConfig.alert_grouping_enabled ?? true
+    alertGroupingEnabled: apiConfig.alert_grouping_enabled ?? true,
+    remediationGenerationEnabled: apiConfig.remediation_generation_enabled ?? true
   };
 };
 
@@ -430,6 +431,7 @@ export const mapComponentToApiConfig = (componentConfig: SetupConfig): ApiConfig
     orchestrator_agents: componentConfig.orchestratorAgents,
     automatic_triage: componentConfig.automaticTriage,
     alert_grouping_enabled: componentConfig.alertGroupingEnabled,
+    remediation_generation_enabled: componentConfig.remediationGenerationEnabled,
     default_config: false
   };
 };
