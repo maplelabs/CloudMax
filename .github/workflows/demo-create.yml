@@ -385,12 +385,47 @@ jobs:
           # and the next attempt converges the rest, exactly the same
           # idempotency property this module already relies on for a
           # deliberate re-run against an already-provisioned demo.
+          #
+          # One failure mode the above idempotency argument does NOT cover,
+          # confirmed by a real run of this exact retry loop: azapi_resource
+          # does a PUT to create, then a separate GET to confirm/read the
+          # result back before writing anything to state. If that PUT
+          # succeeds (so the VM really is created in Azure) but the
+          # CONFIRMING GET then hits this same transient 503, apply errors
+          # out WITHOUT ever recording the resource in state -- so the next
+          # attempt doesn't know it already exists, tries to create it again,
+          # and fails for real with "Error: Resource already exists" (not a
+          # transient error -- retrying it again verbatim would just fail the
+          # same way every time). Self-healed below: on exactly that error,
+          # `terraform import` the orphaned resource (address + ID are both
+          # printed in that error's own diagnostic text) into state before
+          # the next retry, so that retry's create is correctly skipped.
           MAX_ATTEMPTS=3
           for attempt in $(seq 1 "$MAX_ATTEMPTS"); do
-            if terraform apply -auto-approve; then
+            APPLY_LOG="$(mktemp)"
+            if terraform apply -auto-approve -no-color 2>&1 | tee "$APPLY_LOG"; then
               echo "Terraform apply succeeded on attempt ${attempt}."
               break
             fi
+
+            # Scope extraction to just this diagnostic's own block (rather
+            # than the whole log) so address/ID parsing can't accidentally
+            # pick up an unrelated quoted resource ID from elsewhere in the
+            # plan/apply output.
+            if grep -q "Error: Resource already exists" "$APPLY_LOG"; then
+              BLOCK="$(grep -A 15 "Error: Resource already exists" "$APPLY_LOG")"
+              RES_ADDR="$(echo "$BLOCK" | grep -m1 -oP 'with \K\S+(?=,\s*$)')"
+              RES_ID="$(echo "$BLOCK" | grep -m1 -oP '"\K/subscriptions/[^"]+(?="$)')"
+              if [ -n "$RES_ADDR" ] && [ -n "$RES_ID" ]; then
+                echo "::warning::Terraform apply failed on attempt ${attempt}/${MAX_ATTEMPTS} with 'Resource already exists' for ${RES_ADDR} -- a prior attempt created it in Azure but failed before recording it in state (see this step's own comment above). Importing ${RES_ID} into state before retrying..."
+                if ! terraform import -input=false "$RES_ADDR" "$RES_ID"; then
+                  echo "::error::Failed to import pre-existing resource ${RES_ADDR} (${RES_ID}) into state."
+                  exit 1
+                fi
+                continue
+              fi
+            fi
+
             if [ "$attempt" -eq "$MAX_ATTEMPTS" ]; then
               echo "::error::Terraform apply failed after ${MAX_ATTEMPTS} attempts."
               exit 1
