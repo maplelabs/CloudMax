@@ -12,6 +12,8 @@ from sqlalchemy.orm import joinedload, selectinload
 
 from src.server.apis_v1.dependencies import get_current_user, get_db_session
 from src.server.apis_v1.helpers import (format_root_cause_analysis_content, format_group_root_cause_analysis_content,
+                                        format_remediation_steps_response,
+                                        get_remediation_step_approvals, upsert_remediation_step_approval,
                                         get_alert_by_id, get_formatted_triage_analysis_messages,
                                         get_latest_triage_record, get_eval_records_for_alert,
                                         get_latest_evaluation_record, get_latest_group_evaluation_record,
@@ -19,16 +21,23 @@ from src.server.apis_v1.helpers import (format_root_cause_analysis_content, form
 from src.server.models.api.alert_details import AlertDetailResponse
 from src.server.models.api.alert_list import AlertListItem, AlertListRequest, AlertListResponse, validate_custom_time_range
 from src.server.models.api.alert_root_cause import TriageRCAResponse
+from src.server.models.api.alert_remediation import (
+    RemediationRegenerateResponse, RemediationStepApprovalResponse, RemediationStepApproveRequest,
+    RemediationStepRejectRequest, RemediationStepsResponse,
+)
 from src.server.models.api.alert_traige import TriageJourneyResponse
 from src.server.models.api.alert_triage_evaluation import TriageEvaluationResponse, ScoreCriteriaCard
 from src.server.models.api.alert_create import ManualAlertCreateRequest, ManualAlertCreateResponse
-from src.server.models.api.enums import Severity, Status, Timeline
+from src.server.models.api.enums import RemediationApprovalStatus, RemediationSubjectType, Severity, Status, Timeline
 from src.server.models.api.jobs import JobStatusResponse
 from src.server.models.api.pagination_meta import PaginationMeta
 from src.server.models.db import TriageDBModel, EvaluationDBModel, AlertDBModel, AlertGroupDBModel
 from src.triage.triage_job import enqueue_triage_job
 from src.triage_evaluation import enqueue_evaluation_job
-from src.server.utilities.config import is_alert_grouping_enabled, is_automatic_triage_enabled
+from src.triage_remediation import enqueue_remediation_job
+from src.server.utilities.config import (
+    is_alert_grouping_enabled, is_automatic_triage_enabled, is_remediation_generation_enabled,
+)
 from pydantic import BaseModel, Field
 from typing import List
 import uuid
@@ -782,6 +791,303 @@ async def get_alert_root_cause(
             status_code=500,
             detail="Failed to retrieve root cause analysis"
         )
+
+
+@router.get("/{id}/remediation-steps")
+async def get_alert_remediation_steps(
+        id: str,
+        current_user: str = Depends(get_current_user),
+        session: AsyncSession = Depends(get_db_session)
+) -> RemediationStepsResponse:
+    """
+    Get structured remediation steps for an alert.
+
+    If the alert belongs to a group, returns the group's remediation steps instead.
+    Remediation steps are always suggestions and require human approval before
+    being applied - they are never executed automatically.
+
+    Args:
+        id: Alert identifier
+        current_user: Authenticated user
+        session: Database session
+
+    Returns:
+        Structured remediation steps information
+
+    Raises:
+        HTTPException: 404 if alert not found, 500 for server errors
+    """
+    try:
+        logger.info(
+            f"Getting remediation steps for alert {id}, user: {current_user}")
+
+        subject_type, subject_id, remediation_steps, remediation_status, plan_version = (
+            await _resolve_alert_remediation_subject(id, session)
+        )
+
+        if subject_id is None:
+            return format_remediation_steps_response(None, None)
+
+        approvals = await get_remediation_step_approvals(session, subject_type, subject_id)
+
+        return format_remediation_steps_response(remediation_steps, remediation_status, approvals, plan_version)
+
+    except HTTPException:
+        raise
+
+    except Exception:
+        logger.exception(f"Failed to get remediation steps for alert {id}")
+        raise HTTPException(
+            status_code=500,
+            detail="Failed to retrieve remediation steps"
+        )
+
+
+async def _resolve_alert_remediation_subject(id: str, session: AsyncSession):
+    """
+    Resolve which remediation plan actually applies to an alert.
+
+    If the alert belongs to a group, the group's remediation plan is authoritative
+    (group triage produces one shared RCA + remediation plan for all its alerts).
+    Otherwise falls back to the alert's own latest triage's remediation plan.
+
+    Returns:
+        (subject_type, subject_id, remediation_steps, remediation_status, plan_version) --
+        subject_id is None if there is no remediation plan (or owning record) to report
+        on at all. plan_version is the `remediation_generated_at` timestamp of the
+        currently stored plan (or None), used to detect a stale-plan approve/reject.
+    """
+    alert = await get_alert_by_id(id, session)
+
+    if alert.group_id:
+        group = await session.scalar(
+            select(AlertGroupDBModel).where(AlertGroupDBModel.id == alert.group_id)
+        )
+        if group:
+            return (
+                RemediationSubjectType.GROUP, group.id, group.remediation_steps,
+                group.remediation_status, group.remediation_generated_at,
+            )
+
+    latest_triage = await session.scalar(
+        select(TriageDBModel)
+        .where(TriageDBModel.alert_id == alert.id)
+        .order_by(TriageDBModel.created_at.desc())
+    )
+
+    if not latest_triage:
+        return RemediationSubjectType.ALERT, None, None, None, None
+
+    return (
+        RemediationSubjectType.ALERT, latest_triage.id, latest_triage.remediation_steps,
+        latest_triage.remediation_status, latest_triage.remediation_generated_at,
+    )
+
+
+async def _record_alert_remediation_step_decision(
+    id: str,
+    step_index: int,
+    decision: RemediationApprovalStatus,
+    reason: Optional[str],
+    current_user,
+    session: AsyncSession,
+    expected_plan_version: Optional[datetime] = None,
+) -> RemediationStepApprovalResponse:
+    """Shared approve/reject logic for an individual alert's remediation step."""
+    subject_type, subject_id, remediation_steps, _, plan_version = await _resolve_alert_remediation_subject(
+        id, session
+    )
+
+    if subject_id is None or not remediation_steps:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No remediation plan found for alert '{id}'",
+        )
+
+    if expected_plan_version is not None and plan_version is not None and expected_plan_version != plan_version:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="The remediation plan has been regenerated since you last viewed it. "
+                   "Refresh and review the new plan before approving or rejecting.",
+        )
+
+    steps = remediation_steps.get("steps", [])
+    if step_index < 0 or step_index >= len(steps):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Remediation step {step_index} does not exist for alert '{id}'",
+        )
+
+    approver = getattr(current_user, "username", None) or str(current_user)
+    approval = await upsert_remediation_step_approval(
+        session, subject_type, subject_id, step_index, decision, approver, reason
+    )
+
+    return RemediationStepApprovalResponse(
+        step_index=step_index,
+        status=RemediationApprovalStatus(approval.status),
+        approved_by=approval.approved_by,
+        reviewed_at=approval.updated_at,
+        reason=approval.reason,
+    )
+
+
+@router.post("/{id}/remediation-steps/{step_index}/approve")
+async def approve_alert_remediation_step(
+        id: str,
+        step_index: int,
+        body: RemediationStepApproveRequest = RemediationStepApproveRequest(),
+        current_user: str = Depends(get_current_user),
+        session: AsyncSession = Depends(get_db_session),
+) -> RemediationStepApprovalResponse:
+    """
+    Approve a single suggested remediation step for an alert.
+
+    This only records a human decision - it never executes the step itself.
+
+    Raises:
+        HTTPException: 404 if the alert or the remediation plan/step doesn't exist;
+            409 if `plan_version` is provided and the plan has since been regenerated.
+    """
+    try:
+        logger.info(f"User {getattr(current_user, 'username', current_user)} approving remediation step "
+                    f"{step_index} for alert {id}")
+        return await _record_alert_remediation_step_decision(
+            id, step_index, RemediationApprovalStatus.APPROVED, None, current_user, session, body.plan_version
+        )
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception(f"Failed to approve remediation step {step_index} for alert {id}")
+        raise HTTPException(status_code=500, detail="Failed to approve remediation step")
+
+
+@router.post("/{id}/remediation-steps/{step_index}/reject")
+async def reject_alert_remediation_step(
+        id: str,
+        step_index: int,
+        body: RemediationStepRejectRequest = RemediationStepRejectRequest(),
+        current_user: str = Depends(get_current_user),
+        session: AsyncSession = Depends(get_db_session),
+) -> RemediationStepApprovalResponse:
+    """
+    Reject a single suggested remediation step for an alert, optionally with a reason.
+
+    Raises:
+        HTTPException: 404 if the alert or the remediation plan/step doesn't exist;
+            409 if `plan_version` is provided and the plan has since been regenerated.
+    """
+    try:
+        logger.info(f"User {getattr(current_user, 'username', current_user)} rejecting remediation step "
+                    f"{step_index} for alert {id}")
+        return await _record_alert_remediation_step_decision(
+            id, step_index, RemediationApprovalStatus.REJECTED, body.reason, current_user, session, body.plan_version
+        )
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception(f"Failed to reject remediation step {step_index} for alert {id}")
+        raise HTTPException(status_code=500, detail="Failed to reject remediation step")
+
+
+@router.post("/{id}/remediation-steps/regenerate")
+async def regenerate_alert_remediation_steps(
+        id: str,
+        current_user: str = Depends(get_current_user),
+        session: AsyncSession = Depends(get_db_session),
+) -> RemediationRegenerateResponse:
+    """
+    Re-generate the remediation plan for an alert's latest triage without re-running
+    the full triage analysis. If the alert belongs to a group, this regenerates the
+    group's remediation plan instead (use the alert-groups endpoint for clarity in
+    that case; this is a convenience alias).
+
+    Raises:
+        HTTPException: 400 if remediation generation is disabled or there is no root
+            cause summary yet to base a plan on; 404 if the alert/triage doesn't
+            exist; 409 if a remediation generation job is already in progress.
+    """
+    try:
+        logger.info(f"User {getattr(current_user, 'username', current_user)} regenerating remediation steps "
+                    f"for alert {id}")
+
+        if not await is_remediation_generation_enabled():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Remediation generation is disabled in system configuration",
+            )
+
+        alert = await get_alert_by_id(id, session)
+
+        if alert.group_id:
+            # Lock the group row for the remainder of this transaction so two
+            # near-simultaneous regenerate calls (double-click, two tabs) can't both
+            # pass the "not already in progress" check before either commits --
+            # the second transaction blocks here until the first commits/releases
+            # the lock, then re-reads remediation_status as QUEUED and correctly 409s.
+            group = await session.scalar(
+                select(AlertGroupDBModel).where(AlertGroupDBModel.id == alert.group_id).with_for_update()
+            )
+            if not group:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=f"Alert group {alert.group_id} not found",
+                )
+            if not group.root_cause_summary:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="No root cause analysis available yet to base a remediation plan on",
+                )
+            if group.remediation_status in (Status.PROCESSING.value, Status.QUEUED.value):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Remediation generation is already in progress for this alert's group",
+                )
+
+            from src.triage_remediation import enqueue_group_remediation_job
+
+            job_id = enqueue_group_remediation_job(group_id=group.id)
+            group.remediation_status = Status.QUEUED.value
+            await session.commit()
+        else:
+            # Same row-lock reasoning as the group branch above, applied to the
+            # triage row.
+            latest_triage = await session.scalar(
+                select(TriageDBModel)
+                .where(TriageDBModel.alert_id == alert.id)
+                .order_by(TriageDBModel.created_at.desc())
+                .with_for_update()
+            )
+            if not latest_triage:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=f"No triage record found for alert '{id}'",
+                )
+            if not latest_triage.root_cause_summary:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="No root cause analysis available yet to base a remediation plan on",
+                )
+            if latest_triage.remediation_status in (Status.PROCESSING, Status.QUEUED):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Remediation generation is already in progress for this alert",
+                )
+
+            job_id = enqueue_remediation_job(triage_id=latest_triage.id)
+            latest_triage.remediation_status = Status.QUEUED
+            await session.commit()
+
+        return RemediationRegenerateResponse(
+            job_id=job_id,
+            status=Status.QUEUED.value,
+            message="Remediation plan regeneration has been queued",
+        )
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception(f"Failed to regenerate remediation steps for alert {id}")
+        raise HTTPException(status_code=500, detail="Failed to regenerate remediation steps")
 
 
 @router.get("/{id}/triage")

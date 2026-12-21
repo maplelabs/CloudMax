@@ -17,7 +17,8 @@ from rq import get_current_job
 from sqlalchemy import delete
 
 from src.server.apis_v1.dependencies import async_db_session
-from src.server.models.db import TriageDBModel
+from src.server.models.api.enums import RemediationSubjectType
+from src.server.models.db import RemediationStepApprovalDBModel, TriageDBModel
 from src.server.utilities import get_queue
 
 logger = logging.getLogger(__name__)
@@ -36,6 +37,7 @@ async def cleanup_triages_and_checkpoints(triage_ids: list) -> dict:
     stats = {
         "triages_deleted": 0,
         "checkpoints_deleted": 0,
+        "remediation_approvals_deleted": 0,
         "errors": 0
     }
 
@@ -63,16 +65,28 @@ async def cleanup_triages_and_checkpoints(triage_ids: list) -> dict:
                 logger.error(f"Error getting thread IDs: {e}")
                 stats["errors"] += 1
 
-        # Step 2: Delete triages from database
+        # Step 2: Delete triages (and their remediation step approvals, which are not a
+        # real FK since subject_id is polymorphic over triages/alert_groups and so has
+        # no DB-level cascade) from database, in the same transaction.
         async with async_db_session() as session:
             try:
+                approvals_delete_stmt = delete(RemediationStepApprovalDBModel).where(
+                    RemediationStepApprovalDBModel.subject_type == RemediationSubjectType.ALERT.value,
+                    RemediationStepApprovalDBModel.subject_id.in_(triage_ids),
+                )
+                approvals_result = await session.execute(approvals_delete_stmt)
+                stats["remediation_approvals_deleted"] = approvals_result.rowcount
+
                 delete_stmt = delete(TriageDBModel).where(
                     TriageDBModel.id.in_(triage_ids)
                 )
                 result = await session.execute(delete_stmt)
                 stats["triages_deleted"] = result.rowcount
                 await session.commit()
-                logger.info(f"Deleted {stats['triages_deleted']} triage record(s)")
+                logger.info(
+                    f"Deleted {stats['triages_deleted']} triage record(s) and "
+                    f"{stats['remediation_approvals_deleted']} remediation step approval(s)"
+                )
             except Exception as e:
                 logger.error(f"Error deleting triages: {e}")
                 logger.exception("Full error details:")

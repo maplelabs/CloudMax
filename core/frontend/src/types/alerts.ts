@@ -84,3 +84,29 @@ export interface TriageResponse {
   alert_id: string;
   messages: TriageMessage[];
 }
+
+export interface RemediationStep {
+  title: string;
+  description: string;
+  action_type: string;
+  command?: string | null;
+  risk_level: string;
+  expected_outcome?: string | null;
+  evidence?: string | null;
+  approval_status?: "approved" | "rejected" | null;
+  approved_by?: string | null;
+  reviewed_at?: string | null;
+  rejected_reason?: string | null;
+}
+
+export interface RemediationStepsResponse {
+  status: string;
+  summary?: string | null;
+  steps: RemediationStep[];
+  requires_human_approval: boolean;
+  message?: string | null;
+  // When this specific plan was generated. Echoed back on approve/reject calls so
+  // a decision made against a plan that has since been regenerated is rejected
+  // (409) instead of silently attaching to an unrelated new plan's step.
+  plan_version?: string | null;
+}

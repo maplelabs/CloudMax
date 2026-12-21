@@ -570,6 +570,9 @@ class SetupConfigRequestOrResponse(BaseModel):
     orchestrator_agents: int = Field(default=5, ge=1, le=20, description="Number of orchestrator agents")
     automatic_triage: bool = Field(default=True, description="Enable automatic triage")
     alert_grouping_enabled: bool = Field(default=True, description="Enable alert grouping and correlation")
+    remediation_generation_enabled: bool = Field(
+        default=True, description="Enable automatic remediation plan generation (Remedy Agent) after triage"
+    )
     default_config: bool = Field(default=False, description="Whether this is the default configuration")
 
 

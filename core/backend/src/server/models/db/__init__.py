@@ -8,6 +8,7 @@ from .fault_ledger import (
     FaultLedger as FaultLedgerDBModel,
     FaultLedgerToAlertMapping as FaultLedgerToAlertMappingDBModel,
 )
+from .remediation_approval import RemediationStepApproval as RemediationStepApprovalDBModel
 from .runbook import Runbook as RunbookDBModel
 from .triage import Triage as TriageDBModel
 
@@ -20,5 +21,6 @@ __all__ = [
     "AppConfigDBModel",
     "FaultLedgerDBModel",
     "FaultLedgerToAlertMappingDBModel",
+    "RemediationStepApprovalDBModel",
     "Base",
 ]

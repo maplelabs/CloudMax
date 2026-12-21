@@ -1,6 +1,6 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import apiClient from '../service/api';
-import { AlertsResponse, AlertsQueryParams, Alert, TriageResponse, RootCauseAnalysis, AlertEvaluation } from '../types/alerts';
+import { AlertsResponse, AlertsQueryParams, Alert, TriageResponse, RootCauseAnalysis, AlertEvaluation, RemediationStepsResponse } from '../types/alerts';
 
 export const fetchAlerts = async (params: AlertsQueryParams = {}): Promise<AlertsResponse> => {
   const {
@@ -98,6 +98,35 @@ export const fetchAlertEvaluation = async (alertId: string): Promise<AlertEvalua
   return response.data;
 };
 
+export const fetchRemediationSteps = async (alertId: string): Promise<RemediationStepsResponse> => {
+  const response = await apiClient.get(`/alerts/${alertId}/remediation-steps`);
+  return response.data;
+};
+
+export const approveRemediationStep = async (
+  { alertId, stepIndex, planVersion }: { alertId: string; stepIndex: number; planVersion?: string | null }
+) => {
+  const response = await apiClient.post(
+    `/alerts/${alertId}/remediation-steps/${stepIndex}/approve`, { plan_version: planVersion }
+  );
+  return response.data;
+};
+
+export const rejectRemediationStep = async (
+  { alertId, stepIndex, reason, planVersion }:
+    { alertId: string; stepIndex: number; reason?: string; planVersion?: string | null }
+) => {
+  const response = await apiClient.post(
+    `/alerts/${alertId}/remediation-steps/${stepIndex}/reject`, { reason, plan_version: planVersion }
+  );
+  return response.data;
+};
+
+export const regenerateRemediationSteps = async (alertId: string) => {
+  const response = await apiClient.post(`/alerts/${alertId}/remediation-steps/regenerate`);
+  return response.data;
+};
+
 export const startTriage = async (alertId: string): Promise<any> => {
   const response = await apiClient.post(`/alerts/${alertId}/triage`);
   return response.data;
@@ -167,6 +196,54 @@ export const useAlertEvaluation = (alertId: string) => {
     retry: false, // Don't retry on error
     throwOnError: false, // Don't throw errors - handle gracefully
     //refetchInterval: 5000, // Auto-refresh every 5 seconds
+  });
+};
+
+export const useRemediationSteps = (alertId: string) => {
+  return useQuery({
+    queryKey: ['remediation-steps', alertId],
+    queryFn: () => fetchRemediationSteps(alertId),
+    enabled: !!alertId,
+    staleTime: 0, // No caching - always fetch fresh data
+    gcTime: 0, // Don't keep in cache
+    retry: false, // Don't retry on error
+    throwOnError: false, // Don't throw errors - handle gracefully
+  });
+};
+
+export const useApproveRemediationStep = (alertId: string) => {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: ({ stepIndex, planVersion }: { stepIndex: number; planVersion?: string | null }) =>
+      approveRemediationStep({ alertId, stepIndex, planVersion }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['remediation-steps', alertId] });
+    },
+  });
+};
+
+export const useRejectRemediationStep = (alertId: string) => {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: ({ stepIndex, reason, planVersion }:
+      { stepIndex: number; reason?: string; planVersion?: string | null }) =>
+      rejectRemediationStep({ alertId, stepIndex, reason, planVersion }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['remediation-steps', alertId] });
+    },
+  });
+};
+
+export const useRegenerateRemediationSteps = (alertId: string) => {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: () => regenerateRemediationSteps(alertId),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['remediation-steps', alertId] });
+    },
   });
 };
 

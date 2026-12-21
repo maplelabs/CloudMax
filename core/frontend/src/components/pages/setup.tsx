@@ -18,6 +18,7 @@ import { ValidationErrors } from "../setup/ValidationErrors";
 import { ChaosSystemToggle } from "../setup/ChaosSystemToggle";
 import { AutomaticTriageToggle } from "../setup/AutomaticTriageToggle";
 import { AlertGroupingToggle } from "../setup/AlertGroupingToggle";
+import { RemediationGenerationToggle } from "../setup/RemediationGenerationToggle";
 import apiClient from "../../service/api";
 import { Card } from "../ui/card";
 
@@ -578,6 +579,12 @@ else if (isError || !config) {
             <AlertGroupingToggle
               enabled={config.alertGroupingEnabled}
               onToggle={(enabled) => setConfig((prev: any) => ({ ...prev, alertGroupingEnabled: enabled }))}
+            />
+
+            {/* Remediation Generation Toggle */}
+            <RemediationGenerationToggle
+              enabled={config.remediationGenerationEnabled}
+              onToggle={(enabled) => setConfig((prev: any) => ({ ...prev, remediationGenerationEnabled: enabled }))}
             />
 
             {/* Alert Triage Levels */}

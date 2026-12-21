@@ -11,13 +11,14 @@ from datetime import datetime
 from typing import List, Optional, Union, Dict
 
 from fastapi import HTTPException, status
-from sqlalchemy import select
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy import delete, select
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.server.models.api.alert_traige import TriageAIMessage, TriageToolMessage
-from src.server.models.api.enums import Status, ToolResponseType
-from src.server.models.db import AlertDBModel, TriageDBModel, EvaluationDBModel
+from src.server.models.api.alert_remediation import RemediationStepResponse, RemediationStepsResponse
+from src.server.models.api.enums import RemediationApprovalStatus, RemediationSubjectType, Status, ToolResponseType
+from src.server.models.db import AlertDBModel, RemediationStepApprovalDBModel, TriageDBModel, EvaluationDBModel
 from src.server.utilities import get_triage_analysis_data
 
 logger = logging.getLogger(__name__)
@@ -498,3 +499,194 @@ def format_group_root_cause_analysis_content(group, for_individual_alert: bool =
         return "**Status:** Not available\n\nThis alert is part of a group, but no root cause analysis is available."
     else:
         return "**Status:** Not available\n\nNo root cause analysis is available for this alert group."
+
+
+async def get_remediation_step_approvals(
+    session: AsyncSession, subject_type: RemediationSubjectType, subject_id: int
+) -> Dict[int, RemediationStepApprovalDBModel]:
+    """
+    Fetch all recorded approve/reject decisions for a remediation plan, keyed by step_index.
+
+    Args:
+        session: Database session
+        subject_type: Whether the plan belongs to an individual alert triage or a group
+        subject_id: Primary key of the Triage (or AlertGroup) the plan belongs to
+
+    Returns:
+        Dict mapping step_index -> the approval record for that step (if any).
+    """
+    rows = (
+        await session.scalars(
+            select(RemediationStepApprovalDBModel).where(
+                RemediationStepApprovalDBModel.subject_type == subject_type.value,
+                RemediationStepApprovalDBModel.subject_id == subject_id,
+            )
+        )
+    ).all()
+
+    return {row.step_index: row for row in rows}
+
+
+async def clear_remediation_step_approvals(
+    session: AsyncSession, subject_type: RemediationSubjectType, subject_id: int
+) -> None:
+    """
+    Delete all recorded approve/reject decisions for a subject's remediation plan.
+
+    Must be called by the remediation-generation jobs right before overwriting
+    `remediation_steps` with a freshly generated plan. Without this, a subject
+    whose identifier is reused across regenerations (alert groups keep the same
+    `group.id` every time their remediation plan is regenerated, unlike individual
+    alerts which get a brand new `triage.id` per retriage) would have its *old*
+    plan's approvals silently carried over and misapplied to the *new* plan's
+    steps at the same index, even though those steps describe different actions.
+
+    Args:
+        session: Database session
+        subject_type: Whether the plan belongs to an individual alert triage or a group
+        subject_id: Primary key of the Triage (or AlertGroup) the plan belongs to
+    """
+    await session.execute(
+        delete(RemediationStepApprovalDBModel).where(
+            RemediationStepApprovalDBModel.subject_type == subject_type.value,
+            RemediationStepApprovalDBModel.subject_id == subject_id,
+        )
+    )
+
+
+def format_remediation_steps_response(
+    remediation_steps: Optional[Dict],
+    remediation_status: Optional[object],
+    approvals: Optional[Dict[int, RemediationStepApprovalDBModel]] = None,
+    plan_version: Optional[datetime] = None,
+) -> RemediationStepsResponse:
+    """
+    Build a RemediationStepsResponse from the stored remediation_steps JSON and status.
+
+    Works for both individual alert triages (status is a `Status` enum) and alert
+    groups (status is a plain string). Handles the not-yet-generated and failed cases
+    with a friendly message. When `approvals` is provided, each step in the response
+    is annotated with its human approve/reject decision, if one has been recorded.
+
+    Args:
+        remediation_steps: Stored `RemediationPlan` dict, or None if not generated yet.
+        remediation_status: Stored status value (Status enum, string, or None).
+        approvals: Mapping of step_index -> approval record, from `get_remediation_step_approvals`.
+
+    Returns:
+        RemediationStepsResponse ready to be returned by the API.
+    """
+    status_value = remediation_status.value if isinstance(remediation_status, Status) else remediation_status
+    status_str = str(status_value) if status_value else "pending"
+    approvals = approvals or {}
+
+    if remediation_steps:
+        steps = []
+        for idx, raw_step in enumerate(remediation_steps.get("steps", [])):
+            step = RemediationStepResponse.model_validate(raw_step)
+            approval = approvals.get(idx)
+            if approval:
+                step.approval_status = RemediationApprovalStatus(approval.status)
+                step.approved_by = approval.approved_by
+                step.reviewed_at = approval.updated_at
+                step.rejected_reason = approval.reason
+            steps.append(step)
+
+        return RemediationStepsResponse(
+            status=status_str,
+            summary=remediation_steps.get("summary"),
+            steps=steps,
+            requires_human_approval=remediation_steps.get("requires_human_approval", True),
+            plan_version=plan_version,
+        )
+
+    if status_str in ("processing", "in_progress", "queued"):
+        message = "Remediation steps are currently being generated. Please check back shortly."
+    elif status_str in ("error", "failed"):
+        message = "Failed to generate remediation steps. Please retry the triage analysis."
+    else:
+        message = "No remediation steps are available yet. Remediation steps are generated automatically after triage completes."
+
+    return RemediationStepsResponse(status=status_str, summary=None, steps=[], message=message)
+
+
+async def upsert_remediation_step_approval(
+    session: AsyncSession,
+    subject_type: RemediationSubjectType,
+    subject_id: int,
+    step_index: int,
+    decision: RemediationApprovalStatus,
+    approved_by: str,
+    reason: Optional[str] = None,
+) -> RemediationStepApprovalDBModel:
+    """
+    Record (or update) a human approve/reject decision for a single remediation step.
+
+    Re-approving/rejecting the same step overwrites the previous decision, so there is
+    always exactly one current decision per step, with `updated_at` as the review timestamp.
+
+    Args:
+        session: Database session
+        subject_type: Whether this decision is for an individual alert triage or a group
+        subject_id: Primary key of the Triage (or AlertGroup) the plan belongs to
+        step_index: 0-based index of the step within the stored plan's `steps` list
+        decision: approved | rejected
+        approved_by: Username of the user recording this decision
+        reason: Optional reason, typically provided when rejecting
+
+    Returns:
+        The created or updated RemediationStepApprovalDBModel row.
+    """
+    existing = await session.scalar(
+        select(RemediationStepApprovalDBModel).where(
+            RemediationStepApprovalDBModel.subject_type == subject_type.value,
+            RemediationStepApprovalDBModel.subject_id == subject_id,
+            RemediationStepApprovalDBModel.step_index == step_index,
+        )
+    )
+
+    if existing:
+        existing.status = decision.value
+        existing.approved_by = approved_by
+        existing.reason = reason
+        approval = existing
+        await session.commit()
+        await session.refresh(approval)
+        return approval
+
+    approval = RemediationStepApprovalDBModel(
+        subject_type=subject_type.value,
+        subject_id=subject_id,
+        step_index=step_index,
+        status=decision.value,
+        approved_by=approved_by,
+        reason=reason,
+    )
+    session.add(approval)
+
+    try:
+        await session.commit()
+    except IntegrityError:
+        # Two near-simultaneous first-time approve/reject calls for the same step
+        # (double-click, two tabs) can both see `existing is None` and both attempt
+        # an INSERT; the second one violates the unique (subject_type, subject_id,
+        # step_index) constraint. Recover by rolling back and updating the row the
+        # other request just created, instead of surfacing a raw 500.
+        await session.rollback()
+        approval = await session.scalar(
+            select(RemediationStepApprovalDBModel).where(
+                RemediationStepApprovalDBModel.subject_type == subject_type.value,
+                RemediationStepApprovalDBModel.subject_id == subject_id,
+                RemediationStepApprovalDBModel.step_index == step_index,
+            )
+        )
+        if approval is None:
+            raise
+        approval.status = decision.value
+        approval.approved_by = approved_by
+        approval.reason = reason
+        await session.commit()
+
+    await session.refresh(approval)
+
+    return approval
