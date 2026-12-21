@@ -386,6 +386,14 @@ async def get_app_config(db_session: AsyncSession, use_cache: bool = True) -> Di
     else:
         config["alert_grouping_enabled"] = True
 
+    # ==================== REMEDIATION GENERATION CONFIGURATION ====================
+    if db_config:
+        config["remediation_generation_enabled"] = (
+            db_config.remediation_generation_enabled if hasattr(db_config, 'remediation_generation_enabled') else True
+        )
+    else:
+        config["remediation_generation_enabled"] = True
+
     # Cache the config
     if use_cache:
         _config_cache = config
@@ -631,6 +639,30 @@ async def is_automatic_triage_enabled() -> bool:
     except Exception:
         logger.exception(f"Failed to load config from database")
         return False
+
+
+async def is_remediation_generation_enabled() -> bool:
+    """
+    Check if remediation (Remedy Agent) generation is enabled in the database configuration.
+
+    When enabled (default), a remediation plan is automatically generated as a
+    background job right after a triage (individual alert or group) completes.
+    When disabled, triage still completes normally but no remediation job is
+    enqueued, and the Remediation Steps tab shows the "not available yet" state.
+
+    Returns:
+        bool: True if remediation generation is enabled, False otherwise
+    """
+    try:
+        # Create a database session using the session factory directly
+        async with async_db_session() as db_session:
+            # IMPORTANT: use_cache=False to ensure feature flags are always fresh
+            # Feature flags must take effect immediately when changed via Setup UI
+            config = await get_app_config(db_session, use_cache=False)
+            return config.get("remediation_generation_enabled", True)
+    except Exception:
+        logger.exception(f"Failed to load remediation generation config from database")
+        return True  # Default to enabled
 
 
 async def is_alert_grouping_enabled() -> bool:

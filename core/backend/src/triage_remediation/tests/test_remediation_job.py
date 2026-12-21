@@ -71,6 +71,8 @@ async def test_successful_remediation_generation_updates_record_and_folds_cost()
         alert_id=5,
         tokens_used=100,
         price_usd=Decimal("1.0000"),
+        remediation_tokens_used=None,
+        remediation_price_usd=None,
     )
     alert = MagicMock(payload={"labels": {"alertname": "HighCPU"}})
     session = make_session([triage_record, alert])
@@ -92,9 +94,55 @@ async def test_successful_remediation_generation_updates_record_and_folds_cost()
 
     assert triage_record.remediation_status == Status.SUCCESS
     assert triage_record.remediation_steps == plan.model_dump.return_value
+    # Dedicated Phase 3 remediation-cost columns hold just this run's cost...
+    assert triage_record.remediation_tokens_used == 50
+    assert triage_record.remediation_price_usd == Decimal("0.25")
+    # ...while the combined totals keep accumulating RCA + remediation cost.
     assert triage_record.tokens_used == 150
     assert triage_record.price_usd == Decimal("1.0000") + Decimal("0.25")
     mock_clear.assert_awaited_once_with(session, remediation_job.RemediationSubjectType.ALERT, 1)
+
+
+@pytest.mark.asyncio
+async def test_regenerating_remediation_does_not_double_count_previous_cost():
+    """
+    Regenerating a plan for the same triage_id (via /regenerate) must replace --
+    not add to -- the previous remediation cost contribution inside the combined
+    tokens_used/price_usd totals.
+    """
+    triage_record = MagicMock(
+        root_cause_summary="RCA text",
+        alert_id=5,
+        # Combined totals already include a prior remediation run's cost (30 tokens, $0.10).
+        tokens_used=130,
+        price_usd=Decimal("1.1000"),
+        remediation_tokens_used=30,
+        remediation_price_usd=Decimal("0.1000"),
+    )
+    alert = MagicMock(payload={"labels": {"alertname": "HighCPU"}})
+    session = make_session([triage_record, alert])
+
+    plan = MagicMock()
+    plan.model_dump.return_value = {"summary": "s", "steps": [MagicMock()]}
+    plan.steps = [MagicMock()]
+    remedy_result = MagicMock(plan=plan, tokens_used=50, price_usd=0.25)
+
+    mock_agent = MagicMock()
+    mock_agent.generate_remediation_plan = AsyncMock(return_value=remedy_result)
+
+    with patch.object(
+        remediation_job, "async_db_session", return_value=AsyncSessionCtx(session)
+    ), patch.object(remediation_job, "RemedyAgent", return_value=mock_agent), patch.object(
+        remediation_job, "clear_remediation_step_approvals", new=AsyncMock()
+    ):
+        await remediation_job.run_remediation_analysis(1)
+
+    assert triage_record.remediation_tokens_used == 50
+    assert triage_record.remediation_price_usd == Decimal("0.25")
+    # Combined totals reflect RCA cost (100 / $1.00) + the *new* remediation cost
+    # only -- the old 30 tokens / $0.10 contribution is gone.
+    assert triage_record.tokens_used == 150
+    assert triage_record.price_usd == Decimal("1.0000") + Decimal("0.25")
 
 
 @pytest.mark.asyncio

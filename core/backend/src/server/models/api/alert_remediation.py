@@ -58,3 +58,11 @@ class RemediationStepApprovalResponse(BaseModel):
     approved_by: str
     reviewed_at: datetime
     reason: Optional[str] = None
+
+
+class RemediationRegenerateResponse(BaseModel):
+    """Response returned after (re-)enqueuing remediation plan generation."""
+
+    job_id: str = Field(description="RQ job ID of the enqueued remediation-generation job")
+    status: str = Field(description="New remediation_status after enqueueing (always 'queued')")
+    message: str = Field(description="Human-readable confirmation message")

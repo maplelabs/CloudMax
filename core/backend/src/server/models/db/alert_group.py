@@ -76,6 +76,13 @@ class AlertGroup(TimestampMixin, Base):
     tokens_used = Column(Integer, nullable=True)
     price_usd = Column(Numeric(10, 4), nullable=True)
     processing_time_sec = Column(Integer, nullable=True)
+
+    # Remedy Agent's own LLM cost, broken out separately from the RCA cost above
+    # (tokens_used/price_usd keep accumulating the combined total for backward
+    # compatibility with existing stats queries).
+    remediation_tokens_used = Column(Integer, nullable=True)
+    remediation_price_usd = Column(Numeric(10, 4), nullable=True)
+
     llm_metrics = Column(
         JSONB, nullable=True
     )  # LLM metrics tracker output including latency and call counts

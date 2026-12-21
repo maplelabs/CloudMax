@@ -4,7 +4,9 @@ import { toast } from "sonner";
 import { Card, CardContent } from "../ui/card";
 import { Button } from "../ui/button";
 import { RemediationStepsResponse } from "../../types/alerts";
-import { useApproveRemediationStep, useRejectRemediationStep } from "../../hooks/useAlerts";
+import {
+  useApproveRemediationStep, useRejectRemediationStep, useRegenerateRemediationSteps,
+} from "../../hooks/useAlerts";
 
 interface RemediationStepsTabProps {
   alertId: string;
@@ -29,6 +31,7 @@ export const RemediationStepsTab = ({ alertId, remediation, remediationLoading }
 
   const approveStep = useApproveRemediationStep(alertId);
   const rejectStep = useRejectRemediationStep(alertId);
+  const regenerateSteps = useRegenerateRemediationSteps(alertId);
 
   const handleApprove = async (stepIndex: number) => {
     try {
@@ -50,6 +53,15 @@ export const RemediationStepsTab = ({ alertId, remediation, remediationLoading }
     }
   };
 
+  const handleRegenerate = async () => {
+    try {
+      await regenerateSteps.mutateAsync();
+      toast.success("Remediation plan regeneration queued");
+    } catch (error: any) {
+      toast.error(error?.response?.data?.detail || "Failed to regenerate remediation plan");
+    }
+  };
+
   return (
     <div className="pb-6">
       <Card className="box-shadow rounded-lg mr-2">
@@ -68,9 +80,21 @@ export const RemediationStepsTab = ({ alertId, remediation, remediationLoading }
                 </p>
               </div>
 
-              {remediation.summary && (
-                <p className="text-secondary">{remediation.summary}</p>
-              )}
+              <div className="flex items-start justify-between gap-3">
+                {remediation.summary && (
+                  <p className="text-secondary">{remediation.summary}</p>
+                )}
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="shrink-0 ml-auto"
+                  onClick={handleRegenerate}
+                  disabled={regenerateSteps.isPending}
+                >
+                  <RefreshCw className={`h-4 w-4 ${regenerateSteps.isPending ? "animate-spin" : ""}`} />
+                  Regenerate
+                </Button>
+              </div>
 
               <div className="space-y-3">
                 {remediation.steps.map((step, idx) => (

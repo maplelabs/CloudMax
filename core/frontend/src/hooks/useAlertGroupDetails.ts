@@ -106,6 +106,11 @@ export const rejectGroupRemediationStep = async (
   return response.data;
 };
 
+export const regenerateGroupRemediationSteps = async (groupId: string) => {
+  const response = await apiClient.post(`/alert-groups/${groupId}/remediation-steps/regenerate`);
+  return response.data;
+};
+
 export const addAlertsToGroup = async (groupId: string, alertIds: string[]) => {
   const response = await apiClient.post(`/alert-groups/${groupId}/add-alerts`, {
     alert_ids: alertIds
@@ -191,6 +196,17 @@ export const useRejectGroupRemediationStep = (groupId: string) => {
   return useMutation({
     mutationFn: ({ stepIndex, reason }: { stepIndex: number; reason?: string }) =>
       rejectGroupRemediationStep({ groupId, stepIndex, reason }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['group-remediation-steps', groupId] });
+    },
+  });
+};
+
+export const useRegenerateGroupRemediationSteps = (groupId: string) => {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: () => regenerateGroupRemediationSteps(groupId),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['group-remediation-steps', groupId] });
     },

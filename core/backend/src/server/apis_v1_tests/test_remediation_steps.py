@@ -262,3 +262,113 @@ async def test_record_group_remediation_step_decision_success(monkeypatch):
     assert result.step_index == 1
     assert result.status == RemediationApprovalStatus.REJECTED
     assert result.reason == "nope"
+
+
+# ---------------------------------------------------------------------------
+# Phase 3 - regenerate endpoints
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_regenerate_alert_remediation_400_when_generation_disabled(monkeypatch):
+    monkeypatch.setattr(alerts, "is_remediation_generation_enabled", AsyncMock(return_value=False))
+
+    with pytest.raises(HTTPException) as exc_info:
+        await alerts.regenerate_alert_remediation_steps("1", MagicMock(username="alice"), MagicMock())
+
+    assert exc_info.value.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_regenerate_alert_remediation_400_when_no_root_cause_summary(monkeypatch):
+    alert = MagicMock(group_id=None, id=1)
+    latest_triage = MagicMock(root_cause_summary=None)
+    session = MagicMock()
+    session.scalar = AsyncMock(return_value=latest_triage)
+
+    monkeypatch.setattr(alerts, "is_remediation_generation_enabled", AsyncMock(return_value=True))
+    monkeypatch.setattr(alerts, "get_alert_by_id", AsyncMock(return_value=alert))
+
+    with pytest.raises(HTTPException) as exc_info:
+        await alerts.regenerate_alert_remediation_steps("1", MagicMock(username="alice"), session)
+
+    assert exc_info.value.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_regenerate_alert_remediation_409_when_already_processing(monkeypatch):
+    alert = MagicMock(group_id=None, id=1)
+    latest_triage = MagicMock(root_cause_summary="RCA text", remediation_status=Status.PROCESSING)
+    session = MagicMock()
+    session.scalar = AsyncMock(return_value=latest_triage)
+
+    monkeypatch.setattr(alerts, "is_remediation_generation_enabled", AsyncMock(return_value=True))
+    monkeypatch.setattr(alerts, "get_alert_by_id", AsyncMock(return_value=alert))
+
+    with pytest.raises(HTTPException) as exc_info:
+        await alerts.regenerate_alert_remediation_steps("1", MagicMock(username="alice"), session)
+
+    assert exc_info.value.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_regenerate_alert_remediation_success_enqueues_job(monkeypatch):
+    alert = MagicMock(group_id=None, id=1)
+    latest_triage = MagicMock(id=42, root_cause_summary="RCA text", remediation_status=Status.SUCCESS)
+    session = MagicMock()
+    session.scalar = AsyncMock(return_value=latest_triage)
+    session.commit = AsyncMock()
+
+    monkeypatch.setattr(alerts, "is_remediation_generation_enabled", AsyncMock(return_value=True))
+    monkeypatch.setattr(alerts, "get_alert_by_id", AsyncMock(return_value=alert))
+    monkeypatch.setattr(alerts, "enqueue_remediation_job", MagicMock(return_value="job-123"))
+
+    result = await alerts.regenerate_alert_remediation_steps("1", MagicMock(username="alice"), session)
+
+    assert result.job_id == "job-123"
+    assert result.status == Status.QUEUED.value
+    assert latest_triage.remediation_status == Status.QUEUED
+    session.commit.assert_awaited()
+
+
+@pytest.mark.asyncio
+async def test_regenerate_group_remediation_400_when_no_root_cause_summary(monkeypatch):
+    group = MagicMock(root_cause_summary=None)
+
+    monkeypatch.setattr(alert_groups, "is_remediation_generation_enabled", AsyncMock(return_value=True))
+    monkeypatch.setattr(alert_groups, "_get_alert_group_or_404", AsyncMock(return_value=group))
+
+    with pytest.raises(HTTPException) as exc_info:
+        await alert_groups.regenerate_alert_group_remediation_steps("1", MagicMock(username="bob"), MagicMock())
+
+    assert exc_info.value.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_regenerate_group_remediation_409_when_already_processing(monkeypatch):
+    group = MagicMock(root_cause_summary="RCA text", remediation_status=Status.PROCESSING.value)
+
+    monkeypatch.setattr(alert_groups, "is_remediation_generation_enabled", AsyncMock(return_value=True))
+    monkeypatch.setattr(alert_groups, "_get_alert_group_or_404", AsyncMock(return_value=group))
+
+    with pytest.raises(HTTPException) as exc_info:
+        await alert_groups.regenerate_alert_group_remediation_steps("1", MagicMock(username="bob"), MagicMock())
+
+    assert exc_info.value.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_regenerate_group_remediation_success_enqueues_job(monkeypatch):
+    group = MagicMock(id=7, root_cause_summary="RCA text", remediation_status=Status.SUCCESS.value)
+    session = MagicMock()
+    session.commit = AsyncMock()
+
+    monkeypatch.setattr(alert_groups, "is_remediation_generation_enabled", AsyncMock(return_value=True))
+    monkeypatch.setattr(alert_groups, "_get_alert_group_or_404", AsyncMock(return_value=group))
+    monkeypatch.setattr(alert_groups, "enqueue_group_remediation_job", MagicMock(return_value="job-456"))
+
+    result = await alert_groups.regenerate_alert_group_remediation_steps("1", MagicMock(username="bob"), session)
+
+    assert result.job_id == "job-456"
+    assert result.status == Status.QUEUED.value
+    assert group.remediation_status == Status.QUEUED.value
+    session.commit.assert_awaited()

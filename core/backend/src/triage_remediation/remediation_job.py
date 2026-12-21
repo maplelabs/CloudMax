@@ -63,13 +63,29 @@ async def run_remediation_analysis(triage_id: int) -> None:
 
             triage_record.remediation_steps = remedy_result.plan.model_dump()
             triage_record.remediation_status = Status.SUCCESS
-            # Fold the Remedy Agent's own LLM cost into this triage's existing
-            # tokens_used/price_usd totals so it isn't invisible to the Overview
-            # stats page (stats.py sums TriageDBModel.tokens_used/price_usd).
-            triage_record.tokens_used = (triage_record.tokens_used or 0) + remedy_result.tokens_used
+
+            # Track the Remedy Agent's own LLM cost in its own dedicated columns
+            # (Phase 3) so RCA cost and remediation cost can be reported separately.
+            # Regenerating remediation (via the /regenerate endpoint) reuses this same
+            # triage_id, so the *previous* remediation cost contribution (if any) must
+            # be backed out of the combined totals below before adding the new one --
+            # otherwise every regeneration would double-count the prior attempt's cost.
+            previous_remediation_tokens = triage_record.remediation_tokens_used or 0
+            previous_remediation_price = triage_record.remediation_price_usd or Decimal(0)
+
+            triage_record.remediation_tokens_used = remedy_result.tokens_used
+            triage_record.remediation_price_usd = Decimal(str(remedy_result.price_usd))
+
+            # Fold into the combined tokens_used/price_usd totals so existing Overview
+            # stats queries (which sum TriageDBModel.tokens_used/price_usd) keep
+            # reflecting the full triage+remediation cost without any changes there.
+            triage_record.tokens_used = (
+                (triage_record.tokens_used or 0) - previous_remediation_tokens + remedy_result.tokens_used
+            )
             triage_record.price_usd = (
-                triage_record.price_usd or Decimal(0)
-            ) + Decimal(str(remedy_result.price_usd))
+                (triage_record.price_usd or Decimal(0)) - previous_remediation_price
+                + Decimal(str(remedy_result.price_usd))
+            )
             await session.commit()
 
             logger.info(

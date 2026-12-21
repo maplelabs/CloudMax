@@ -115,6 +115,11 @@ export const rejectRemediationStep = async (
   return response.data;
 };
 
+export const regenerateRemediationSteps = async (alertId: string) => {
+  const response = await apiClient.post(`/alerts/${alertId}/remediation-steps/regenerate`);
+  return response.data;
+};
+
 export const startTriage = async (alertId: string): Promise<any> => {
   const response = await apiClient.post(`/alerts/${alertId}/triage`);
   return response.data;
@@ -216,6 +221,17 @@ export const useRejectRemediationStep = (alertId: string) => {
   return useMutation({
     mutationFn: ({ stepIndex, reason }: { stepIndex: number; reason?: string }) =>
       rejectRemediationStep({ alertId, stepIndex, reason }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['remediation-steps', alertId] });
+    },
+  });
+};
+
+export const useRegenerateRemediationSteps = (alertId: string) => {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: () => regenerateRemediationSteps(alertId),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['remediation-steps', alertId] });
     },

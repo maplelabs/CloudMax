@@ -24,6 +24,7 @@ from src.server.models.db import (
 )
 from src.alert_grouping.services import triage_alert_group
 from src.server.utilities import get_queue
+from src.server.utilities.config import is_remediation_generation_enabled
 
 logger = logging.getLogger(__name__)
 
@@ -258,7 +259,7 @@ async def execute_group_triage_job_async(group_id: int, thread_id: str):
             # the Remedy Agent's own LLM call off the critical path of "group triage
             # complete", matching how individual-alert triage enqueues its own
             # remediation job (see triage/triage_job.py).
-            if group.root_cause_summary:
+            if group.root_cause_summary and await is_remediation_generation_enabled():
                 from src.triage_remediation import enqueue_group_remediation_job
 
                 try:
@@ -272,6 +273,8 @@ async def execute_group_triage_job_async(group_id: int, thread_id: str):
                     group.remediation_status = Status.ERROR.value
 
                 await session.commit()
+            elif group.root_cause_summary:
+                logger.info(f"group_id={group_id} -> Remediation generation disabled, skipping remediation job")
 
             # Update individual alerts in the group to reflect group triage completion
             await _update_alerts_triage_status(

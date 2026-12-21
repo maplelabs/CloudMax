@@ -90,13 +90,30 @@ async def run_group_remediation_analysis(group_id: int) -> None:
 
             group.remediation_steps = remedy_result.plan.model_dump()
             group.remediation_status = Status.SUCCESS.value
-            # Fold the Remedy Agent's own LLM cost into this group's existing
-            # tokens_used/price_usd totals so it isn't invisible to the Overview
-            # stats page (stats.py sums AlertGroupDBModel.tokens_used/price_usd).
-            group.tokens_used = (group.tokens_used or 0) + remedy_result.tokens_used
+
+            # Track the Remedy Agent's own LLM cost in its own dedicated columns
+            # (Phase 3) so RCA cost and remediation cost can be reported separately.
+            # Regenerating remediation (via the /regenerate endpoint, or a group
+            # retriage) reuses this same group_id, so the *previous* remediation
+            # cost contribution (if any) must be backed out of the combined totals
+            # below before adding the new one -- otherwise every regeneration would
+            # double-count the prior attempt's cost.
+            previous_remediation_tokens = group.remediation_tokens_used or 0
+            previous_remediation_price = group.remediation_price_usd or Decimal(0)
+
+            group.remediation_tokens_used = remedy_result.tokens_used
+            group.remediation_price_usd = Decimal(str(remedy_result.price_usd))
+
+            # Fold into the combined tokens_used/price_usd totals so existing Overview
+            # stats queries (which sum AlertGroupDBModel.tokens_used/price_usd) keep
+            # reflecting the full triage+remediation cost without any changes there.
+            group.tokens_used = (
+                (group.tokens_used or 0) - previous_remediation_tokens + remedy_result.tokens_used
+            )
             group.price_usd = (
-                group.price_usd or Decimal(0)
-            ) + Decimal(str(remedy_result.price_usd))
+                (group.price_usd or Decimal(0)) - previous_remediation_price
+                + Decimal(str(remedy_result.price_usd))
+            )
             await session.commit()
 
             logger.info(

@@ -1,10 +1,12 @@
 import { useState } from "react";
-import { ShieldAlert, Terminal, AlertCircle, Check, X } from "lucide-react";
+import { ShieldAlert, Terminal, AlertCircle, Check, X, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 import { Card, CardContent } from "../ui/card";
 import { Button } from "../ui/button";
 import { RemediationStepsResponse } from "../../hooks/useAlertGroupDetails";
-import { useApproveGroupRemediationStep, useRejectGroupRemediationStep } from "../../hooks/useAlertGroupDetails";
+import {
+  useApproveGroupRemediationStep, useRejectGroupRemediationStep, useRegenerateGroupRemediationSteps,
+} from "../../hooks/useAlertGroupDetails";
 
 interface GroupRemediationStepsTabProps {
   groupId: string;
@@ -28,6 +30,7 @@ export function GroupRemediationStepsTab({ groupId, remediation }: GroupRemediat
 
   const approveStep = useApproveGroupRemediationStep(groupId);
   const rejectStep = useRejectGroupRemediationStep(groupId);
+  const regenerateSteps = useRegenerateGroupRemediationSteps(groupId);
 
   const handleApprove = async (stepIndex: number) => {
     try {
@@ -46,6 +49,15 @@ export function GroupRemediationStepsTab({ groupId, remediation }: GroupRemediat
       setRejectReason("");
     } catch (error) {
       toast.error("Failed to reject remediation step");
+    }
+  };
+
+  const handleRegenerate = async () => {
+    try {
+      await regenerateSteps.mutateAsync();
+      toast.success("Remediation plan regeneration queued");
+    } catch (error: any) {
+      toast.error(error?.response?.data?.detail || "Failed to regenerate remediation plan");
     }
   };
 
@@ -76,7 +88,19 @@ export function GroupRemediationStepsTab({ groupId, remediation }: GroupRemediat
             </p>
           </div>
 
-          {remediation.summary && <p className="text-secondary">{remediation.summary}</p>}
+          <div className="flex items-start justify-between gap-3">
+            {remediation.summary && <p className="text-secondary">{remediation.summary}</p>}
+            <Button
+              size="sm"
+              variant="outline"
+              className="shrink-0 ml-auto"
+              onClick={handleRegenerate}
+              disabled={regenerateSteps.isPending}
+            >
+              <RefreshCw className={`h-4 w-4 ${regenerateSteps.isPending ? "animate-spin" : ""}`} />
+              Regenerate
+            </Button>
+          </div>
 
           <div className="space-y-3">
             {remediation.steps.map((step, idx) => (
