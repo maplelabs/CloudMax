@@ -313,6 +313,28 @@ async def test_regenerate_alert_remediation_409_when_already_processing(monkeypa
 
 
 @pytest.mark.asyncio
+async def test_regenerate_alert_remediation_409_when_already_queued(monkeypatch):
+    """
+    A plan can sit at remediation_status=QUEUED for a while if the RQ worker hasn't
+    picked up the job yet (it only flips to PROCESSING once the job actually starts
+    running). A second regenerate call in that window must still 409, not slip
+    through and enqueue a duplicate job.
+    """
+    alert = MagicMock(group_id=None, id=1)
+    latest_triage = MagicMock(root_cause_summary="RCA text", remediation_status=Status.QUEUED)
+    session = MagicMock()
+    session.scalar = AsyncMock(return_value=latest_triage)
+
+    monkeypatch.setattr(alerts, "is_remediation_generation_enabled", AsyncMock(return_value=True))
+    monkeypatch.setattr(alerts, "get_alert_by_id", AsyncMock(return_value=alert))
+
+    with pytest.raises(HTTPException) as exc_info:
+        await alerts.regenerate_alert_remediation_steps("1", MagicMock(username="alice"), session)
+
+    assert exc_info.value.status_code == 409
+
+
+@pytest.mark.asyncio
 async def test_regenerate_alert_remediation_success_enqueues_job(monkeypatch):
     alert = MagicMock(group_id=None, id=1)
     latest_triage = MagicMock(id=42, root_cause_summary="RCA text", remediation_status=Status.SUCCESS)
@@ -349,6 +371,21 @@ async def test_regenerate_group_remediation_400_when_no_root_cause_summary(monke
 @pytest.mark.asyncio
 async def test_regenerate_group_remediation_409_when_already_processing(monkeypatch):
     group = MagicMock(root_cause_summary="RCA text", remediation_status=Status.PROCESSING.value)
+    session = MagicMock()
+    session.scalar = AsyncMock(return_value=group)
+
+    monkeypatch.setattr(alert_groups, "is_remediation_generation_enabled", AsyncMock(return_value=True))
+
+    with pytest.raises(HTTPException) as exc_info:
+        await alert_groups.regenerate_alert_group_remediation_steps("1", MagicMock(username="bob"), session)
+
+    assert exc_info.value.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_regenerate_group_remediation_409_when_already_queued(monkeypatch):
+    """Same QUEUED-window race as the individual-alert path, for the group endpoint."""
+    group = MagicMock(root_cause_summary="RCA text", remediation_status=Status.QUEUED.value)
     session = MagicMock()
     session.scalar = AsyncMock(return_value=group)
 

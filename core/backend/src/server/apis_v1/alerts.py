@@ -1038,7 +1038,7 @@ async def regenerate_alert_remediation_steps(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail="No root cause analysis available yet to base a remediation plan on",
                 )
-            if group.remediation_status == Status.PROCESSING.value:
+            if group.remediation_status in (Status.PROCESSING.value, Status.QUEUED.value):
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
                     detail="Remediation generation is already in progress for this alert's group",
@@ -1068,7 +1068,7 @@ async def regenerate_alert_remediation_steps(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail="No root cause analysis available yet to base a remediation plan on",
                 )
-            if latest_triage.remediation_status == Status.PROCESSING:
+            if latest_triage.remediation_status in (Status.PROCESSING, Status.QUEUED):
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
                     detail="Remediation generation is already in progress for this alert",
