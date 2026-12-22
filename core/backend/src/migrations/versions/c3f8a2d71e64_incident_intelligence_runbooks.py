@@ -281,53 +281,6 @@ def upgrade() -> None:
         ["incident_id", "occurred_at", "id"],
     )
 
-    op.create_table(
-        "incident_outbox_events",
-        sa.Column("id", sa.BigInteger(), autoincrement=True, nullable=False),
-        sa.Column("incident_id", sa.BigInteger(), nullable=False),
-        sa.Column("event_key", sa.String(length=255), nullable=False),
-        sa.Column("event_type", sa.String(length=96), nullable=False),
-        sa.Column(
-            "payload",
-            postgresql.JSONB(astext_type=sa.Text()),
-            server_default=sa.text("'{}'::jsonb"),
-            nullable=False,
-        ),
-        sa.Column(
-            "created_at",
-            sa.TIMESTAMP(timezone=True),
-            server_default=sa.text("CURRENT_TIMESTAMP"),
-            nullable=False,
-        ),
-        sa.Column(
-            "available_at",
-            sa.TIMESTAMP(timezone=True),
-            server_default=sa.text("CURRENT_TIMESTAMP"),
-            nullable=False,
-        ),
-        sa.Column("processed_at", sa.TIMESTAMP(timezone=True), nullable=True),
-        sa.Column("attempt_count", sa.Integer(), server_default="0", nullable=False),
-        sa.Column("last_error", sa.Text(), nullable=True),
-        sa.CheckConstraint(
-            "event_type = 'incident.resolved_with_verified_rca'",
-            name="ck_incident_outbox_event_type",
-        ),
-        sa.CheckConstraint(
-            "jsonb_typeof(payload) = 'object'",
-            name="ck_incident_outbox_payload",
-        ),
-        sa.CheckConstraint("attempt_count >= 0", name="ck_incident_outbox_attempt_count"),
-        sa.ForeignKeyConstraint(["incident_id"], ["incidents.id"], ondelete="CASCADE"),
-        sa.PrimaryKeyConstraint("id"),
-        sa.UniqueConstraint("event_key"),
-    )
-    op.create_index(
-        "idx_incident_outbox_pending",
-        "incident_outbox_events",
-        ["available_at", "id"],
-        postgresql_where=sa.text("processed_at IS NULL"),
-    )
-
     op.add_column(
         "runbooks",
         sa.Column("service_id", sa.BigInteger(), nullable=True),
@@ -611,7 +564,7 @@ def upgrade() -> None:
             nullable=False,
         ),
         sa.CheckConstraint(
-            "event_type IN ('view', 'incident_link')",
+            "event_type IN ('view', 'incident_link', 'investigation')",
             name="ck_runbook_usage_events_type",
         ),
         sa.ForeignKeyConstraint(
@@ -674,8 +627,28 @@ def upgrade() -> None:
         sa.Column("incident_intelligence_enabled", sa.Boolean(), server_default="false", nullable=False),
     )
 
+    # Result status of the async incident-sync job (parse_structured_rca +
+    # ensure_incident_for_alert/group + update_incident_rca), mirroring
+    # remediation_status's existing per-table column types exactly:
+    # triages.remediation_status is a status_enum column, alert_groups.remediation_status
+    # is a plain string -- match each table's own convention, don't unify them.
+    op.add_column(
+        "triages",
+        sa.Column("incident_intelligence_status", sa.Enum(name="status_enum", create_type=False), nullable=True),
+    )
+    op.create_index(
+        op.f("ix_triages_incident_intelligence_status"), "triages", ["incident_intelligence_status"], unique=False
+    )
+    op.add_column(
+        "alert_groups", sa.Column("incident_intelligence_status", sa.String(length=50), nullable=True)
+    )
+
 
 def downgrade() -> None:
+    op.drop_column("alert_groups", "incident_intelligence_status")
+    op.drop_index(op.f("ix_triages_incident_intelligence_status"), table_name="triages")
+    op.drop_column("triages", "incident_intelligence_status")
+
     op.drop_column("app_config", "incident_intelligence_enabled")
 
     op.execute("DROP TRIGGER IF EXISTS trg_runbook_usage_stats ON runbook_usage_events")
@@ -698,7 +671,6 @@ def downgrade() -> None:
         "DROP TRIGGER IF EXISTS trg_service_deployment_stats ON service_deployments"
     )
     op.execute("DROP FUNCTION IF EXISTS update_tracked_service_deployment_stats()")
-    op.drop_table("incident_outbox_events")
     op.drop_table("incident_timeline_events")
     op.drop_table("incident_alerts")
     op.drop_table("incidents")

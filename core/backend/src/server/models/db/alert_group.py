@@ -60,6 +60,11 @@ class AlertGroup(TimestampMixin, Base):
         String(50), nullable=True
     )  # pending, in_progress, completed, failed
 
+    # Result status of the async incident-sync job (parse_structured_rca +
+    # ensure_incident_for_group + update_incident_rca). NULL when incident
+    # intelligence is disabled or the group triage hasn't reached that stage yet.
+    incident_intelligence_status = Column(String(50), nullable=True)  # queued, processing, success, error
+
     # LangGraph thread ID and RQ job ID (for journey tracking)
     thread_id = Column(
         String(255), nullable=True, index=True

@@ -1,12 +1,15 @@
-import { RefreshCw, Clock, Link2, FilePlus2 } from "lucide-react";
+import { useState } from "react";
+import { RefreshCw, Clock, Link2, FilePlus2, CheckCircle2 } from "lucide-react";
 import { toast } from "sonner";
 import { Card, CardContent } from "../ui/card";
 import { Button } from "../ui/button";
 import { RootCauseContent } from "./RootCauseContent";
+import { ResolveIncidentDialog } from "./ResolveIncidentDialog";
 import {
   linkRunbookToIncident,
   useIncidentForAlert,
   useRequestRunbookProposal,
+  useResolveIncident,
 } from "../../hooks/useIncidents";
 
 interface RootCauseTabProps {
@@ -20,6 +23,8 @@ export const RootCauseTab = ({ alert, rootCause, rootCauseLoading, handleManualT
   const alertId = alert?.id == null ? "" : String(alert.id);
   const { data: incident } = useIncidentForAlert(alertId);
   const requestRunbookProposal = useRequestRunbookProposal();
+  const resolveIncident = useResolveIncident();
+  const [resolveDialogOpen, setResolveDialogOpen] = useState(false);
 
   return (
     <div className="pb-6">
@@ -86,32 +91,63 @@ export const RootCauseTab = ({ alert, rootCause, rootCauseLoading, handleManualT
                   ))}
                 </ul>
               )}
-              {incident.rca.root_cause_summary && (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={requestRunbookProposal.isPending}
-                  onClick={async () => {
-                    try {
-                      const proposal = await requestRunbookProposal.mutateAsync(incident.id);
-                      toast.success(
-                        `${proposal.proposal_type === "UPDATE" ? "Update" : "New"} runbook proposal sent for review`,
-                      );
-                    } catch (proposalError) {
-                      toast.error(
-                        proposalError instanceof Error
-                          ? proposalError.message
-                          : "Failed to request runbook proposal",
-                      );
-                    }
-                  }}
-                >
-                  <FilePlus2 className="mr-2 h-4 w-4" />
-                  Generate runbook proposal
-                </Button>
-              )}
+              <div className="flex flex-wrap items-center gap-2">
+                {incident.rca.root_cause_summary && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={requestRunbookProposal.isPending}
+                    onClick={async () => {
+                      try {
+                        const proposal = await requestRunbookProposal.mutateAsync(incident.id);
+                        toast.success(
+                          `${proposal.proposal_type === "UPDATE" ? "Update" : "New"} runbook proposal sent for review`,
+                        );
+                      } catch (proposalError) {
+                        toast.error(
+                          proposalError instanceof Error
+                            ? proposalError.message
+                            : "Failed to request runbook proposal",
+                        );
+                      }
+                    }}
+                  >
+                    <FilePlus2 className="mr-2 h-4 w-4" />
+                    Generate runbook proposal
+                  </Button>
+                )}
+                {incident.rca.root_cause_summary && incident.rca.confidence_level && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={incident.status === "resolved" || resolveIncident.isPending}
+                    onClick={() => setResolveDialogOpen(true)}
+                  >
+                    <CheckCircle2 className="mr-2 h-4 w-4" />
+                    {incident.status === "resolved" ? "Resolved" : "Mark as resolved"}
+                  </Button>
+                )}
+              </div>
             </CardContent>
           </Card>
+          <ResolveIncidentDialog
+            open={resolveDialogOpen}
+            onOpenChange={setResolveDialogOpen}
+            isResolving={resolveIncident.isPending}
+            onConfirm={async () => {
+              try {
+                await resolveIncident.mutateAsync(incident.id);
+                toast.success("Incident marked as resolved");
+                setResolveDialogOpen(false);
+              } catch (resolveError) {
+                toast.error(
+                  resolveError instanceof Error
+                    ? resolveError.message
+                    : "Failed to resolve incident",
+                );
+              }
+            }}
+          />
 
           <Card className="box-shadow rounded-lg">
             <CardContent className="space-y-4 p-6">

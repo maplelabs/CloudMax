@@ -27,6 +27,8 @@ def main():
         "group_evaluations",  # Added to process group evaluation jobs
         "triages_to_remediate",  # Post-triage remediation generation (individual alerts)
         "group_remediations",  # Post-triage remediation generation (alert groups)
+        "triages_to_sync_incidents",  # Post-triage incident intelligence sync (individual alerts)
+        "group_incident_sync",  # Post-triage incident intelligence sync (alert groups)
         "default"  # For general background jobs (e.g., Confluence sync)
     ]
 

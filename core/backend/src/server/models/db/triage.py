@@ -43,6 +43,11 @@ class Triage(TimestampMixin, Base):
     remediation_steps = Column(JSONB, nullable=True, doc="Structured RemediationPlan JSON")
     remediation_status = Column(SAEnum(Status, name="status_enum"), nullable=True, index=True)
 
+    # Result status of the async incident-sync job (parse_structured_rca +
+    # ensure_incident_for_alert + update_incident_rca). NULL when incident
+    # intelligence is disabled or the triage hasn't reached that stage yet.
+    incident_intelligence_status = Column(SAEnum(Status, name="status_enum"), nullable=True, index=True)
+
     # Performance metrics
     tokens_used = Column(Integer, nullable=True)
     price_usd = Column(Numeric(10, 4), nullable=True)

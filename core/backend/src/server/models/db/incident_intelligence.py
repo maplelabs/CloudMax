@@ -189,44 +189,6 @@ class IncidentTimelineEvent(Base):
     )
 
 
-class IncidentOutboxEvent(Base):
-    __tablename__ = "incident_outbox_events"
-
-    id = Column(BigInteger, primary_key=True, autoincrement=True)
-    incident_id = Column(
-        BigInteger,
-        ForeignKey("incidents.id", ondelete="CASCADE"),
-        nullable=False,
-    )
-    event_key = Column(String(255), nullable=False, unique=True)
-    event_type = Column(String(96), nullable=False)
-    payload = Column(JSONB, nullable=False, server_default="{}")
-    created_at = Column(
-        TIMESTAMP(timezone=True), nullable=False, server_default=text("CURRENT_TIMESTAMP")
-    )
-    available_at = Column(
-        TIMESTAMP(timezone=True), nullable=False, server_default=text("CURRENT_TIMESTAMP")
-    )
-    processed_at = Column(TIMESTAMP(timezone=True), nullable=True)
-    attempt_count = Column(Integer, nullable=False, server_default="0")
-    last_error = Column(Text, nullable=True)
-
-    __table_args__ = (
-        CheckConstraint(
-            "event_type = 'incident.resolved_with_verified_rca'",
-            name="ck_incident_outbox_event_type",
-        ),
-        CheckConstraint("jsonb_typeof(payload) = 'object'", name="ck_incident_outbox_payload"),
-        CheckConstraint("attempt_count >= 0", name="ck_incident_outbox_attempt_count"),
-        Index(
-            "idx_incident_outbox_pending",
-            "available_at",
-            "id",
-            postgresql_where=text("processed_at IS NULL"),
-        ),
-    )
-
-
 class RunbookProposal(TimestampMixin, Base):
     __tablename__ = "runbook_proposals"
 
@@ -373,7 +335,7 @@ class RunbookUsageEvent(Base):
 
     __table_args__ = (
         CheckConstraint(
-            "event_type IN ('view', 'incident_link')",
+            "event_type IN ('view', 'incident_link', 'investigation')",
             name="ck_runbook_usage_events_type",
         ),
         Index(

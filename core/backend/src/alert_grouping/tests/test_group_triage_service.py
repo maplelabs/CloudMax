@@ -159,7 +159,10 @@ class TestTriageAlertGroup:
         ), patch(
             "src.alert_grouping.services.group_triage_service.get_primary_llm_price",
             new=AsyncMock(return_value={"input": 0.001, "output": 0.002}),
-        ):
+        ), patch(
+            "src.alert_grouping.services.group_triage_service.is_incident_intelligence_enabled",
+            new=AsyncMock(return_value=False),
+        ) as mock_flag:
             result = await triage_alert_group(session, group_id=1, thread_id="t1")
 
         assert "root cause" in result["root_cause_summary"].lower()
@@ -167,3 +170,153 @@ class TestTriageAlertGroup:
         assert result["price_usd"] == 0.0
         assert "p95_latency_sec" in result["llm_metrics"]
         assert result["processing_time_sec"] >= 0
+        # Flag OFF: no incident/structured-RCA fields in the return dict at all --
+        # byte-for-byte today's main behavior (RCA parsing happens later, async).
+        assert "incident_id" not in result
+        assert "structured_rca" not in result
+        mock_flag.assert_awaited()
+
+    async def _run_triage_with_flag(self, incident_intelligence_enabled, similarity_context):
+        """Shared setup for the incident-intelligence-flag tests below: returns the
+        prompt content sent to the orchestrator and the full result dict."""
+        from datetime import datetime, timezone
+
+        session = AsyncMock()
+        group = _make_group()
+        group_result = MagicMock()
+        group_result.scalar_one_or_none.return_value = group
+
+        alert1 = _make_alert(1, datetime(2026, 1, 1, tzinfo=timezone.utc))
+        alerts_result = MagicMock()
+        alerts_result.scalars.return_value.all.return_value = [alert1]
+
+        session.execute = AsyncMock(side_effect=[group_result, alerts_result])
+
+        captured_prompt = {}
+
+        mock_orchestrator = MagicMock()
+        mock_compiled = MagicMock()
+        mock_orchestrator.compile.return_value = mock_compiled
+
+        async def fake_astream(*args, **kwargs):
+            from langchain_core.messages import AIMessage
+
+            captured_prompt["content"] = kwargs["input"]["messages"][0].content
+            yield (
+                ("orchestrator",),
+                {"orchestrator": {"messages": [AIMessage(content='{"root_cause_summary": "db outage"}')]}},
+            )
+
+        mock_compiled.astream = fake_astream
+
+        mock_checkpointer = AsyncMock()
+        mock_checkpointer.setup = AsyncMock()
+
+        mock_checkpointer_cm = MagicMock()
+        mock_checkpointer_cm.__aenter__ = AsyncMock(return_value=mock_checkpointer)
+        mock_checkpointer_cm.__aexit__ = AsyncMock(return_value=False)
+
+        with patch(
+            "src.alert_grouping.services.group_triage_service.OrchestratorWorkflow.build",
+            new=AsyncMock(return_value=mock_orchestrator),
+        ), patch(
+            "src.alert_grouping.services.group_triage_service.AsyncPostgresSaver.from_conn_string",
+            return_value=mock_checkpointer_cm,
+        ), patch(
+            "src.alert_grouping.services.group_triage_service.get_primary_llm_price",
+            new=AsyncMock(return_value={"input": 0.0, "output": 0.0}),
+        ), patch(
+            "src.alert_grouping.services.group_triage_service.is_incident_intelligence_enabled",
+            new=AsyncMock(return_value=incident_intelligence_enabled),
+        ), patch(
+            "src.alert_grouping.services.group_triage_service.get_similarity_context_for_group",
+            new=AsyncMock(return_value=similarity_context),
+        ) as mock_similarity:
+            result = await triage_alert_group(session, group_id=1, thread_id="t1")
+
+        return captured_prompt.get("content", ""), result, mock_similarity
+
+    async def test_prompt_includes_similarity_section_when_flag_enabled(self):
+        prompt, result, mock_similarity = await self._run_triage_with_flag(
+            incident_intelligence_enabled=True,
+            similarity_context="No similar incidents with successful triage and valid RCA, or approved runbooks, were retrieved.",
+        )
+
+        mock_similarity.assert_awaited_once()
+        assert "SIMILAR SUCCESSFULLY TRIAGED INCIDENTS" in prompt
+        assert "No similar incidents with successful triage" in prompt
+        assert "Return only a JSON object with these fields" in prompt
+        assert "incident_id" not in result
+        assert "structured_rca" not in result
+
+    async def test_prompt_omits_similarity_section_when_flag_disabled(self):
+        prompt, result, mock_similarity = await self._run_triage_with_flag(
+            incident_intelligence_enabled=False,
+            similarity_context="should never be used",
+        )
+
+        mock_similarity.assert_not_awaited()
+        assert "SIMILAR SUCCESSFULLY TRIAGED INCIDENTS" not in prompt
+        assert "Return only a JSON object with these fields" not in prompt
+
+    async def test_prompt_omits_similarity_section_when_context_empty(self):
+        """Flag ON but the best-effort lookup failed (returns "") -- the prompt must
+        omit the section entirely, not render it dangling/empty."""
+        prompt, result, mock_similarity = await self._run_triage_with_flag(
+            incident_intelligence_enabled=True,
+            similarity_context="",
+        )
+
+        mock_similarity.assert_awaited_once()
+        assert "SIMILAR SUCCESSFULLY TRIAGED INCIDENTS" not in prompt
+
+    async def test_root_cause_summary_falls_back_when_analysis_empty(self):
+        """No parse_structured_rca call here anymore, and no raise on empty content --
+        byte-for-byte today's main behavior. RCA JSON parsing happens later, async,
+        in the incident-sync job."""
+        from datetime import datetime, timezone
+
+        session = AsyncMock()
+        group = _make_group()
+        group_result = MagicMock()
+        group_result.scalar_one_or_none.return_value = group
+
+        alert1 = _make_alert(1, datetime(2026, 1, 1, tzinfo=timezone.utc))
+        alerts_result = MagicMock()
+        alerts_result.scalars.return_value.all.return_value = [alert1]
+
+        session.execute = AsyncMock(side_effect=[group_result, alerts_result])
+
+        mock_orchestrator = MagicMock()
+        mock_compiled = MagicMock()
+        mock_orchestrator.compile.return_value = mock_compiled
+
+        async def fake_astream(*args, **kwargs):
+            return
+            yield  # pragma: no cover -- makes this an async generator that yields nothing
+
+        mock_compiled.astream = fake_astream
+
+        mock_checkpointer = AsyncMock()
+        mock_checkpointer.setup = AsyncMock()
+
+        mock_checkpointer_cm = MagicMock()
+        mock_checkpointer_cm.__aenter__ = AsyncMock(return_value=mock_checkpointer)
+        mock_checkpointer_cm.__aexit__ = AsyncMock(return_value=False)
+
+        with patch(
+            "src.alert_grouping.services.group_triage_service.OrchestratorWorkflow.build",
+            new=AsyncMock(return_value=mock_orchestrator),
+        ), patch(
+            "src.alert_grouping.services.group_triage_service.AsyncPostgresSaver.from_conn_string",
+            return_value=mock_checkpointer_cm,
+        ), patch(
+            "src.alert_grouping.services.group_triage_service.get_primary_llm_price",
+            new=AsyncMock(return_value={"input": 0.0, "output": 0.0}),
+        ), patch(
+            "src.alert_grouping.services.group_triage_service.is_incident_intelligence_enabled",
+            new=AsyncMock(return_value=False),
+        ):
+            result = await triage_alert_group(session, group_id=1, thread_id="t1")
+
+        assert result["root_cause_summary"] == "Analysis completed"

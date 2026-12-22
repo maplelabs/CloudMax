@@ -275,10 +275,7 @@ async def schedule_incident_intelligence_jobs():
     )
 
     scheduler = get_scheduler(get_triage_queue_name())
-    scheduled_functions = (
-        "enqueue_pending_incident_outbox_events",
-        "scan_runbooks_for_review",
-    )
+    scheduled_functions = ("scan_runbooks_for_review",)
     for job in scheduler.get_jobs():
         if any(name in job.func_name for name in scheduled_functions):
             scheduler.cancel(job)

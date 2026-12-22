@@ -205,7 +205,9 @@ phase, not just at the end, in case of interruption.
    filenames, then `rm -rf dist` deleted the tracked files outright. Restored via
    `git checkout -- core/frontend/dist/` before committing — confirmed clean afterward.
 
-## Phase 2 — Decouple from triage critical path
+## Phase 2 — Decouple from triage critical path (DONE — verified, all 8 steps,
+including commit-ordering regression tests for both the alert and group paths; 0 regressions
+across backend suite A/B comparison)
 1. Make the orchestrator's `<final_response_format>` (strict JSON) conditional on the flag in
    `prompts.py` — when off, restore the pre-#118 free-text template byte-for-byte (diff
    against `main`'s current `prompts.py` to confirm exact restoration).
@@ -264,8 +266,12 @@ phase, not just at the end, in case of interruption.
    mock/spy call order has the status write's commit strictly before the incident-sync enqueue
    call, not just that both eventually happen. Repeat the same assertion for the group path
    (`group.remediation_status` vs `enqueue_group_incident_sync_job`, in `group_triage_job.py`).
+   **Done**: `test_run_triage_analysis_commits_remediation_status_before_incident_sync_enqueue`
+   (alert path) and
+   `test_execute_group_triage_job_commits_remediation_status_before_incident_sync_enqueue`
+   (group path) — both assert the actual call-order sequence, not just eventual outcomes.
 
-## Phase 3 — Auto-proposal on High confidence (Requirement 1)
+## Phase 3 — Auto-proposal on High confidence (Requirement 1) (DONE — verified, 0 regressions)
 0. **(Verification step, not a deletion — re-checked against the live branch tip, see
    `RUNBOOK_GENERATION_WORKFLOW.md`)**: the dead second draft-generation path this step
    originally targeted (`create_runbook_draft`, `has_clear_root_cause`, `find_similar_runbooks`,
@@ -302,8 +308,26 @@ phase, not just at the end, in case of interruption.
    regardless of status; duplicate-prevention race test (two triggers for the same incident →
    one proposal); regression test confirming the manual button still works on resolved
    incidents too (widened, not narrowed).
+   **Done**: `server/services/tests/test_incident_intelligence.py` (`TestMaybeAutoProposeRunbook`,
+   9 tests, including `test_two_triggers_for_same_incident_create_exactly_one_proposal` and the
+   guard-shape regression tests) and `triage_incident_intelligence/tests/test_runbook_proposal_job.py`
+   (6 tests). The incident-sync/group-incident-sync jobs now enqueue
+   `enqueue_runbook_proposal_job(incident_id=...)` unconditionally right after a successful RCA
+   sync (own try/except, failure-to-enqueue never flips `incident_intelligence_status` back from
+   SUCCESS -- covered by `test_success_path_survives_runbook_proposal_enqueue_failure` in both
+   job test files). **Side effect found and fixed while adding these tests**: `server/services/`
+   was missing `__init__.py`, which silently broke pytest's collection of the entire
+   `server/services/tests/` directory (3 files, `ModuleNotFoundError: No module named 'src'`) --
+   production code still worked (implicit namespace packages), but these tests were never
+   actually running. Added the missing `__init__.py` (and, separately, to `server/services/tests/`
+   itself); this unmasked one already-known, already-documented pre-existing failure
+   (`test_similar_incidents_require_successful_triage_and_valid_rca`, scheduled to be fixed by
+   Phase 5 step 1's `_similar_incidents` resolved-status filter) -- not a new regression, now
+   properly visible/tracked instead of silently skipped. Full backend suite re-run after all of
+   Phase 3: same 49 pre-existing/environmental failures as the Phase 2 baseline, 0 new failures,
+   19 new tests added and passing.
 
-## Phase 4 — Remediation integration (spec §9; content + gating)
+## Phase 4 — Remediation integration (spec §9; content + gating) (DONE — verified, 0 regressions)
 Builds directly on Phase 3; must land before Phase 5 since it changes Phase 3's trigger
 condition. **Depends on Phase 2 step 2's `remediation_status` pre-commit fix** — without it,
 Mode B below would almost never actually trigger in practice (see spec §1.2/§9.3 for why).
@@ -358,50 +382,212 @@ mislabels the orchestrator's own unreviewed RCA guess as "verified."
    `maybe_auto_propose_runbook()` to raise when called from `approve_alert_remediation_step` /
    `approve_alert_group_remediation_step` — assert the endpoint still returns its normal 200
    `RemediationStepApprovalResponse` (not a 500) and the approval row is still committed.
+   **Done**: implemented `_resolve_remediation_subject_for_incident`, `get_approved_remediation_steps`,
+   `incident_id_for_remediation_subject` in `incident_intelligence.py`; extended
+   `maybe_auto_propose_runbook` with the Mode A/B branch (reads `remediation_status` fresh via
+   `_resolve_remediation_subject_for_incident` on every call, never cached); extended
+   `create_runbook_proposal_from_incident`'s prompt with the two labeled sections +
+   "None suggested."/"None have been approved yet." fallbacks; wired the auto-propose hook into
+   `_record_alert_remediation_step_decision` (`alerts.py`) and
+   `_record_group_remediation_step_decision` (`alert_groups.py`), gated on
+   `decision == APPROVED`, `incident_intelligence_enabled`, its own try/except/rollback (never
+   re-raises into the endpoints' generic 500 handler), and a fresh `session.commit()` only when
+   a proposal is actually attempted. Tests: 27 new/updated (`server/services/tests/test_incident_intelligence.py`:
+   `TestGetApprovedRemediationSteps`, `TestIncidentIdForRemediationSubject`,
+   `TestMaybeAutoProposeRunbookRemediationGating` (a), `TestRunbookPromptRemediationSections` (e),
+   `TestModeBEndToEndOrdering` (b/c/d, using a realistic in-memory fake session against the real,
+   unmocked `maybe_auto_propose_runbook`); `server/apis_v1_tests/test_remediation_steps.py`:
+   6 new tests covering the flag-off no-op, eligible-trigger, reject-is-a-no-op, and (f)'s
+   swallow-and-still-200 regression test for both the alert and group endpoints. Full backend
+   suite re-run after all of Phase 4: same 49 pre-existing/environmental failures as the Phase 3
+   baseline, 0 new failures, 27 new tests added and passing (768 -> 795 passed).
 
-## Phase 5 — `_similar_incidents` fix + resolve UI (prerequisite for each other)
+## Phase 5 — `_similar_incidents` fix + resolve UI (prerequisite for each other) (DONE — verified, 0 regressions)
 Note: since Phase 3, resolution is purely about RCA-context trustworthiness (§3.0) — it has no
 bearing on runbook proposals anymore. Phase 5 is scoped only to the "similar past incidents"
 RAG-context feature.
 1. Add `status == "resolved"` filter to `_similar_incidents`; update/fix the existing unit
    test's assertion (it currently asserts the opposite).
+   **Done**: added `IncidentDBModel.status == "resolved"` to the `.where(...)` clause in
+   `_similar_incidents` (`incident_intelligence.py`), matching the partial HNSW index's own
+   predicate exactly. Fixed `test_similar_incidents_require_successful_triage_and_valid_rca`'s
+   false-positive assertion (`"incidents.rca_verified" not in sql` failed because `rca_verified`
+   legitimately appears in the SELECT column list, not because it was ever used as a filter) by
+   scoping the assertion to the WHERE clause only, and added a positive assertion that the new
+   `status = 'resolved'` predicate is present. This was the sole pre-existing failure in
+   `test_incident_intelligence.py` carried since Phase 0 -- it is now fixed for real, not
+   papered over (confirmed by temporarily reverting the filter and re-running: the test fails
+   as expected without it).
 2. Add `EXPLAIN`-based test confirming `idx_incidents_embedding_hnsw` is used post-fix.
+   **Done**: new file `server/services/tests/test_similar_incidents_index.py` with its own
+   Postgres+pgvector testcontainer fixtures (mirrors `apis_v1_tests/conftest.py`'s pattern).
+   `test_similar_incidents_query_uses_partial_hnsw_index` forces `SET LOCAL enable_seqscan =
+   off` and asserts `idx_incidents_embedding_hnsw` appears in the real `EXPLAIN` plan; verified
+   discriminating by temporarily removing the `status == "resolved"` predicate and confirming
+   the test fails (index no longer usable) before restoring it.
 3. Wire `useResolveIncident` into `RootCauseTab.tsx` and `GroupRootCauseTab.tsx` with a
    confirm dialog; disable when already resolved. Dialog copy must say resolution feeds future
    RCA context quality — not imply it's needed for runbook generation (it already happened in
    Phase 3, independent of this).
+   **Done**: new shared `ResolveIncidentDialog.tsx` (mirrors the existing
+   `DeleteGroupDialog`/`RemoveAlertsDialog` `AlertDialog` pattern), copy explicitly states
+   resolution "improves the quality of RCA suggestions for future, similar alerts" and "does
+   not affect runbook proposals, which are generated independently as soon as the root cause
+   analysis completes." Wired into both tabs via `useResolveIncident`; the "Mark as resolved"
+   button is disabled once `incident.status === "resolved"` and, matching the backend's own
+   409 guard, is only rendered at all once `root_cause_summary` and `confidence_level` are both
+   present (otherwise resolving would always 409). `npm run build` passes cleanly on both
+   changed tabs; existing frontend test suite unaffected (2 pre-existing, unrelated jwt.test.ts
+   failures only).
 4. Test: resolving an incident makes it (and only it, among resolved ones) eligible as a
    similar-incident match on a subsequent alert in the same service, in an integration test
    seeding two incidents (one resolved, one not) with near-identical embeddings.
+   **Done**: `test_resolving_an_incident_makes_it_the_only_eligible_similar_match` in the same
+   new test file seeds two incidents with near-identical (not equal) embeddings, one resolved
+   and one investigating, and confirms only the resolved one is returned.
 
-## Phase 6 — Usage tracking fix (Requirement 4)
+   Full backend suite re-run after Phase 5: 48 failed / 799 passed (vs. the Phase 4 baseline's
+   49 failed / 795 passed) -- the one net-fixed failure is
+   `test_similar_incidents_require_successful_triage_and_valid_rca` (now passing for the
+   correct reason), 0 new failures, +4 new tests (3 in the new file, 1 existing test's
+   assertion corrected).
+
+## Phase 6 — Usage tracking fix (Requirement 4) (DONE — verified, 0 regressions)
 (No file deletion needed in this phase — `async_workers/runbook_proposal_job.py` is handled in
 Phase 7, unrelated to Phase 3's new, differently-packaged file of the same basename.)
 1. Hook `record_runbook_usage(event_type="investigation", ...)` into
    `search_in_knowledge_base_async` per spec §5, own session, own try/except, never raises.
+   **Done**: added `_record_investigation_usage(selected_docs)` helper in
+   `knowledge_rag.py`, called right after the "Final selection" log (i.e. the exact
+   post-similarity + hard-limit-filtered set handed to the orchestrator). Gated behind
+   `is_incident_intelligence_enabled()` (lazy import, consistent with the rest of the PR's
+   flag-gating pattern); loops per selected doc with its own `async_db_session()` and its
+   own try/except per runbook -- never raises, matching spec §5 exactly.
 2. Extend the `runbook_usage_events.event_type` check constraint to include
    `'investigation'` if not already inclusive.
+   **Done**: constraint was `event_type IN ('view', 'incident_link')` (not yet inclusive);
+   extended to `('view', 'incident_link', 'investigation')` in both the ORM model
+   (`incident_intelligence.py`) and the `c3f8a2d71e64` migration (edited in place, per this
+   PR's amend-in-place convention since it's unreleased). Verified against a real Postgres
+   instance (not just the ORM) in new file `test_runbook_usage_events_constraint.py`:
+   parametrized test confirms all three values are accepted and a bogus value is rejected
+   with `ck_runbook_usage_events_type`; confirmed discriminating by temporarily reverting
+   the constraint and re-running (the `'investigation'` case fails as expected without the
+   fix). Also re-verified the full migration chain end-to-end on a disposable Postgres
+   container by stepping through all 24 revisions one at a time (`alembic upgrade <rev>`
+   per revision, to avoid an unrelated, pre-existing upstream `main` bug where running the
+   entire chain in one transaction fails on `d2f6a8b1c4e7`'s `ALTER TYPE ... ADD VALUE` /
+   same-transaction enum-value-use ordering -- confirmed via `git diff origin/main` that
+   this file is byte-identical to upstream `main` and therefore out of scope for this PR);
+   `alembic heads` resolves to the single expected head `c3f8a2d71e64` and the deployed
+   constraint's `\d runbook_usage_events` output matches exactly.
 3. Test: RAG tool call with a forced `record_runbook_usage` DB failure still returns its
    normal answer; successful call increments `usage_count`/`last_used_at` for each selected
    runbook only (not all retrieved candidates).
+   **Done**: 4 new tests in `test_knowledge_rag.py`'s `TestRecordInvestigationUsage`: flag
+   disabled skips tracking entirely (zero drift), successful call tracks only the final
+   LLM-selected runbook (not an unselected retrieved candidate also present in the result
+   set), a forced `record_runbook_usage` exception still returns the normal RAG answer
+   content, and selecting zero runbooks skips the hook entirely. All 9 pre-existing tests
+   in the same file continue to pass unchanged (confirmed before adding the new ones).
 
-## Phase 7 — Dead schema removal
+   Full backend suite re-run after Phase 6: 48 failed / 807 passed (vs. the Phase 5
+   baseline's 48 failed / 799 passed) -- identical failure set, 0 new failures, +8 new
+   tests (4 usage-tracking unit tests + 4 real-Postgres constraint tests).
+
+## Phase 7 — Dead schema removal (DONE — verified, 0 regressions)
 (The dead *code* path, `create_runbook_draft` & friends, is removed earlier in Phase 3 step 0
 since it shares a file with Phase 3's live work — this phase only handles schema/infra. No
 ordering dependency on Phase 3 for step 2 below — see the correction in Phase 3 step 3.)
 1. Remove `incident_outbox_events` table/model/migration block entirely.
+   **Done**: deleted the `IncidentOutboxEvent` class from `incident_intelligence.py` (verified
+   first it had zero references anywhere — not re-exported in `models/db/__init__.py`, not
+   imported by any API/service/test); removed its `op.create_table("incident_outbox_events", ...)`
+   + `op.create_index("idx_incident_outbox_pending", ...)` block from `c3f8a2d71e64`'s
+   `upgrade()` and the matching `op.drop_table("incident_outbox_events")` from its `downgrade()`
+   (edited the unreleased migration in place, per this PR's amend-in-place convention — this
+   migration has never shipped, so there is nothing to additionally migrate away from in a real
+   deployment). `JSONB`/`postgresql` imports in both files confirmed still used elsewhere, so no
+   import cleanup was needed.
 2. Delete `core/backend/src/server/async_workers/runbook_proposal_job.py` (retired outbox
    compatibility shim, unused, in a different package from Phase 3's new job file of the same
    basename — can be done in any order relative to Phase 3).
+   **Done**: deleted. Confirmed via `git log origin/main -- <path>` that this file never existed
+   on `main` (it was introduced and retired entirely within this feature branch), so there is no
+   live production Redis-scheduler job referencing it to migrate away from either.
 3. Remove the `enqueue_pending_incident_outbox_events` references in
    `schedule_incident_intelligence_jobs()`.
+   **Done**: removed from the `scheduled_functions` cancel-tuple in `schedule_jobs.py`, leaving
+   only `"scan_runbooks_for_review"`.
 4. Re-run `alembic heads`/`alembic upgrade head` gate (schema shape changed again).
+   **Done**: re-verified the full 24-revision chain end-to-end on a disposable Postgres
+   container, stepping one revision at a time (same method as Phase 6, to avoid the unrelated
+   pre-existing upstream `main` bug in `d2f6a8b1c4e7` documented there) — all 24 steps succeed,
+   `alembic heads` resolves to the single expected `c3f8a2d71e64`, and `\dt` confirms
+   `incident_outbox_events` is absent with no orphaned index/constraint. Additionally verified
+   `downgrade(b2c3d4e5f6a7)` → `upgrade(c3f8a2d71e64)` round-trips cleanly with the outbox table
+   staying gone both ways (confirming `upgrade()`/`downgrade()` symmetry wasn't broken by the
+   edit). Also confirmed `import src.server.schedule_jobs` and `src.server.models.db` both still
+   import cleanly and `IncidentOutboxEvent` is fully gone from the module (`hasattr` check).
+   Full backend suite re-run after Phase 7: 48 failed / 807 passed — identical failure set and
+   count to the Phase 6 baseline, 0 new failures, 0 new tests needed (this phase is pure dead-code
+   removal with no new behavior to cover).
 
-## Phase 8 — Race-condition hardening
+## Phase 8 — Race-condition hardening (DONE — verified, 0 regressions)
+(Zero pre-existing tests touched `runbook_generation.py`'s functions at all before this
+phase -- confirmed via `grep` first. All coverage below is net-new, not a rewrite of
+existing tests.)
 1. `append_runbook_version`: retry-on-`IntegrityError` (1 retry, re-fetch max).
+   **Done**, in `runbook_generation.py`. Wraps the read-max + insert in a
+   `session.begin_nested()` SAVEPOINT (not a full `session.rollback()`, since this is
+   called from `approve_runbook_proposal` *after* that endpoint has already flushed the
+   proposal's `status="approved"` update on the same session but *before* its own final
+   commit -- a full rollback here would silently discard that approval). On
+   `IntegrityError` (two near-simultaneous approvals both computing the same next
+   `version_number` and colliding on `uq_runbook_versions_number`), retries exactly once
+   with a freshly re-read max.
+   **Bugs found and fixed while verifying with a real forced collision (not just reasoning
+   about the code)**: (a) the original attempt called `session.add(version)` *before*
+   entering the `begin_nested()` block -- SAVEPOINT-scoped rollback only correctly expunges
+   objects that were added *inside* the savepoint's scope, so on collision the retry's own
+   insert then raised `PendingRollbackError` instead of recovering (root-caused by writing
+   a real two-session forced-collision repro script instead of trusting the happy-path
+   test alone); fixed by moving `session.add()` inside `begin_nested()`. (b) a leftover
+   manual `session.expunge(version)` after the caught `IntegrityError` then raised
+   `InvalidRequestError` because SAVEPOINT rollback had *already* auto-expunged it --
+   removed the redundant call.
 2. `create_runbook_review_proposal`: `INSERT ... ON CONFLICT DO NOTHING RETURNING id`,
    `None` = already queued.
+   **Done**. Replaced the check-then-insert (`SELECT ... WHERE pending REVIEW exists` then
+   `session.add()`) with a single `insert(RunbookProposalDBModel).values(...)
+   .on_conflict_do_nothing(index_elements=[runbook_id], index_where="proposal_type =
+   'REVIEW' AND status = 'pending'")`, matching the exact shape of the partial unique index
+   `idx_runbook_proposals_one_pending_review` (confirmed present in the real migrated
+   schema, not just the ORM metadata) and the same `insert(...).on_conflict_do_nothing(...)
+   .returning(...)` style already used by `record_runbook_usage` elsewhere in this PR.
+   Returns `None` (caller already treats this as "already queued, skip") when the conflict
+   fires -- no `IntegrityError` ever reaches the caller.
 3. Concurrency tests for both (two simultaneous calls → one surviving row, no 500).
+   **Done**, new file `server/services/tests/test_runbook_generation_race_conditions.py`
+   (5 tests, real Postgres+pgvector testcontainer -- a mocked session can't trigger a real
+   unique-constraint collision). For `append_runbook_version`, a plain `asyncio.gather()`
+   of two calls was tried first and found to be **timing-flaky and not a real test** --
+   on a single-threaded event loop one call's full SELECT+INSERT+COMMIT can simply finish
+   before the other's SELECT even starts, "passing" without ever exercising the retry path.
+   Fixed by patching `session.scalar` to release both callers from a 2-party
+   `asyncio.Barrier` immediately after their first `max(version_number)` read, deterministically
+   forcing both to compute the same next version number and collide on insert. Both the
+   `append_runbook_version` and `create_runbook_review_proposal` concurrency tests were
+   confirmed discriminating by temporarily reverting each fix in isolation and re-running:
+   both fail against the old code (one with `PendingRollbackError`/`InvalidRequestError`
+   before the two bugs above were found and fixed, then a clean `IntegrityError`/
+   `UniqueViolationError` against the pre-Phase-8 code once those were fixed; the other
+   with a bare `IntegrityError`), and both pass against the fixed code. Also confirmed the
+   two relied-upon constraints/indexes exist in the real `alembic upgrade head` schema (not
+   just `Base.metadata.create_all`): `uq_runbook_versions_number` and
+   `idx_runbook_proposals_one_pending_review`.
+   Full backend suite re-run after Phase 8: 48 failed / 812 passed -- identical
+   pre-existing failure set to the Phase 7 baseline, 0 new failures, +5 new tests.
 
 ## Phase 9 — Full regression pass
 1. Run full backend test suite (`pytest`) — not just the new/changed test files — since this

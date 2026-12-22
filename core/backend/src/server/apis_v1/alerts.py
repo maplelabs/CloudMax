@@ -923,6 +923,34 @@ async def _record_alert_remediation_step_decision(
         session, subject_type, subject_id, step_index, decision, approver, reason
     )
 
+    if decision == RemediationApprovalStatus.APPROVED:
+        # Phase 4 step 4: covers RCA-before-approval (the common case). This is its own,
+        # separately try/excepted statement, placed after the approval decision's own
+        # commit above -- a failure here must never turn an already-successful approval
+        # into a misleading 500 response (this whole endpoint is wrapped in a generic
+        # `except Exception: raise HTTPException(500, ...)`).
+        try:
+            from src.server.utilities.config import is_incident_intelligence_enabled
+
+            if await is_incident_intelligence_enabled():
+                from src.server.services.incident_intelligence import (
+                    incident_id_for_remediation_subject,
+                    maybe_auto_propose_runbook,
+                )
+
+                incident_id = await incident_id_for_remediation_subject(
+                    session, subject_type, subject_id
+                )
+                if incident_id is not None:
+                    await maybe_auto_propose_runbook(session, incident_id)
+                    await session.commit()
+        except Exception:
+            logger.exception(
+                f"Failed to auto-propose runbook after approving remediation step "
+                f"{step_index} for alert '{id}'"
+            )
+            await session.rollback()
+
     return RemediationStepApprovalResponse(
         step_index=step_index,
         status=RemediationApprovalStatus(approval.status),
