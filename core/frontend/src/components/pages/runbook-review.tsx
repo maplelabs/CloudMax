@@ -79,7 +79,7 @@ export function RunbookReview() {
 
   if (isLoading) {
     return (
-      <div className="flex h-full items-center justify-center gap-2">
+      <div className="flex items-center justify-center gap-2 py-12">
         <Loader2 className="h-5 w-5 animate-spin" />
         Loading review queue...
       </div>
@@ -88,24 +88,15 @@ export function RunbookReview() {
 
   if (error) {
     return (
-      <div className="p-6 text-destructive">
+      <div className="py-6 text-destructive">
         Failed to load runbook proposals: {error.message}
       </div>
     );
   }
 
   return (
-    <div className="h-full overflow-auto bg-background p-6">
-      <div className="mx-auto max-w-7xl space-y-4">
-        <header>
-          <h1 className="text-2xl font-semibold">Runbook review queue</h1>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Review AI-generated runbooks and verification requests before they
-            enter the approved library.
-          </p>
-        </header>
-
-        {proposals.length === 0 ? (
+    <div className="space-y-4">
+      {proposals.length === 0 ? (
           <Card>
             <CardContent className="py-12 text-center text-muted-foreground">
               No pending runbook proposals.
@@ -355,7 +346,6 @@ export function RunbookReview() {
             )}
           </div>
         )}
-      </div>
     </div>
   );
 }
