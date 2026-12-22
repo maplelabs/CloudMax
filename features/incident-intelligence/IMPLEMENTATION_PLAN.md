@@ -145,11 +145,65 @@ phase, not just at the end, in case of interruption.
 
 ## Phase 1 — Feature flag plumbing
 1. Add `incident_intelligence_enabled` boolean to `app_config` (same migration file as
-   Phase 0's rebase, don't add a second one).
+   Phase 0's rebase, don't add a second one). **Done**: added to `c3f8a2d71e64.upgrade()`
+   (`server_default="false"`, matching `remediation_generation_enabled`'s pattern in
+   `f1a2b3c4d5e6` but defaulting OFF instead of ON) and `.downgrade()`; also added the matching
+   SQLAlchemy `Column(Boolean, nullable=False, default=False)` to `server/models/db/app_config.py`
+   (the ORM model needs this independent of the raw migration DDL).
 2. `is_incident_intelligence_enabled()` in `utilities/config.py`, fail-closed, mirroring
-   `is_remediation_generation_enabled()`.
-3. `IncidentIntelligenceToggle.tsx` + `setup/utils.ts` + `types/config.ts` wiring.
+   `is_remediation_generation_enabled()`. **Done**, with one deliberate difference from the
+   mirrored function: `remediation_generation_enabled` defaults to `True` both when the config
+   key is merely *missing* (e.g. pre-Phase-3 DB row) and fails closed to `False` only on an
+   actual DB-read *exception*. This flag defaults to `False` in **both** cases — missing key and
+   exception — since it's a brand-new, unreviewed opt-in rather than an established feature being
+   extended. Also wired the corresponding branch into `get_app_config()`'s config-dict builder
+   (`config["incident_intelligence_enabled"]`), the same place `remediation_generation_enabled`
+   is built.
+3. `IncidentIntelligenceToggle.tsx` + `setup/utils.ts` + `types/config.ts` wiring. **Done**:
+   created `IncidentIntelligenceToggle.tsx` (byte-for-byte structural mirror of
+   `RemediationGenerationToggle.tsx`), added `incident_intelligence_enabled`/
+   `incidentIntelligenceEnabled` to both the `ApiConfigResponse`/`SetupConfig` interfaces and
+   **both** copies of the `mapApiToComponentConfig`/`mapComponentToApiConfig` functions (this
+   mapping logic is duplicated verbatim between `types/config.ts` and `components/setup/utils.ts`
+   — pre-existing duplication, not introduced here; confirmed via grep that every
+   `remediation_generation_enabled` occurrence has a matching new `incident_intelligence_enabled`
+   one in the same file at the same relative position), and rendered the toggle in `setup.tsx`
+   immediately after `RemediationGenerationToggle`. Also added the field to
+   `server/models/api/app_config.py`'s `SetupConfigRequestOrResponse` (default `False`) and wired
+   all four `server/apis_v1/config.py` touch points: the hardcoded default-config object, the GET
+   response dict (`getattr(..., False)`), and both the POST-create and PUT-update assignment
+   blocks.
 4. Test: toggle round-trips through GET/PUT config API; defaults to `false` on a fresh DB.
+   **Done**, two layers:
+   - `server/utilities_tests/test_incident_intelligence_flag.py` (4 tests, mirrors
+     `test_remediation_generation_flag.py`'s structure): true/false-from-config, defaults false on
+     missing key (differs from remediation's test, which asserts defaults **true** on missing key
+     — intentional, matches point 2 above), defaults false on DB exception.
+   - `server/apis_v1_tests/test_config.py::test_config_incident_intelligence_enabled_round_trip`:
+     a real end-to-end test against the file's existing `testcontainers`-backed disposable Postgres
+     fixture (not a mock) — POST without the field (defaults false), GET confirms false, **PUT**
+     with it `True` (not a second POST — caught via a real `409 Conflict` on first attempt, since
+     `POST /v1/config` only creates and 409s if a config row already exists; fixed to use `PUT` for
+     the update calls, matching `test_create_config_update_existing`'s existing pattern), GET
+     confirms `True`, PUT back to `False`, GET confirms `False`. Also added an assertion to the
+     existing `test_get_config_no_data_returns_default` test.
+   **Verified for real** (not just written): ran both files against this environment's actual
+   Docker daemon — `test_config.py` spins up its own disposable `pgvector/pgvector:pg15`
+   testcontainer (the file already did this before Phase 1; not something introduced now), fully
+   separate from the shared `sre-postgres` container. Full backend suite re-run: 386 passed (up
+   from 382 — the +4 new flag unit tests), same 5 pre-existing/environmental failures, 0
+   regressions. Additionally ran the **entire** `apis_v1_tests/` directory (46 pre-existing
+   failures there, confirmed via `git stash` A/B comparison to be identical in count and identity
+   before and after this change — 332 passed after vs. 331 before, the +1 being only the new
+   round-trip test). Frontend: `npx vite build` succeeds cleanly (bundles `setup.tsx` and all
+   touched files with no errors — note this repo has no `tsc`/type-check step configured at all,
+   only ESLint's TS plugin, so this build is the most real check available) and `npx vitest run`
+   shows only 2 pre-existing, unrelated failures (`jwt.test.ts`, hardcoded token-expiry timestamp
+   now in the past relative to this sandbox's clock). **Caught and fixed a self-inflicted mistake
+   during this verification**: `core/frontend/dist/` is checked into git (a committed build
+   artifact); running `vite build` to sanity-check compilation overwrote it with freshly-hashed
+   filenames, then `rm -rf dist` deleted the tracked files outright. Restored via
+   `git checkout -- core/frontend/dist/` before committing — confirmed clean afterward.
 
 ## Phase 2 — Decouple from triage critical path
 1. Make the orchestrator's `<final_response_format>` (strict JSON) conditional on the flag in

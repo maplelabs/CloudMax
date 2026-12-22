@@ -665,8 +665,19 @@ def upgrade() -> None:
         """
     )
 
+    # Master on/off switch for the whole incident-intelligence feature, same
+    # pattern as alert_grouping_enabled / remediation_generation_enabled.
+    # Defaults OFF (unlike remediation's default-on): this is a brand-new,
+    # unreviewed feature, not an established one being extended.
+    op.add_column(
+        "app_config",
+        sa.Column("incident_intelligence_enabled", sa.Boolean(), server_default="false", nullable=False),
+    )
+
 
 def downgrade() -> None:
+    op.drop_column("app_config", "incident_intelligence_enabled")
+
     op.execute("DROP TRIGGER IF EXISTS trg_runbook_usage_stats ON runbook_usage_events")
     op.execute("DROP FUNCTION IF EXISTS update_runbook_usage_stats()")
     op.drop_table("runbook_usage_events")

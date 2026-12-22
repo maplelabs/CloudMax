@@ -65,6 +65,7 @@ def create_default_setup_response() -> SetupConfigRequestOrResponse:
         automatic_triage=True,
         alert_grouping_enabled=True,
         remediation_generation_enabled=True,
+        incident_intelligence_enabled=False,
         default_config=True
     )
 
@@ -336,6 +337,7 @@ async def get_config(
             "automatic_triage": config.automatic_triage,
             "alert_grouping_enabled": getattr(config, 'alert_grouping_enabled', True),
             "remediation_generation_enabled": getattr(config, 'remediation_generation_enabled', True),
+            "incident_intelligence_enabled": getattr(config, 'incident_intelligence_enabled', False),
             "default_config": False  # Explicitly set to False for existing config
         }
 
@@ -448,6 +450,7 @@ async def create_config(
     new_config.automatic_triage = request.automatic_triage
     new_config.alert_grouping_enabled = request.alert_grouping_enabled
     new_config.remediation_generation_enabled = request.remediation_generation_enabled
+    new_config.incident_intelligence_enabled = request.incident_intelligence_enabled
     new_config.created_by = current_user
 
     try:
@@ -581,6 +584,7 @@ async def update_config(
         config.automatic_triage = request.automatic_triage
         config.alert_grouping_enabled = request.alert_grouping_enabled
         config.remediation_generation_enabled = request.remediation_generation_enabled
+        config.incident_intelligence_enabled = request.incident_intelligence_enabled
         config.orchestrator_agents = request.orchestrator_agents
 
         await session.commit()

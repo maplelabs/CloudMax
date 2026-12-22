@@ -111,6 +111,7 @@ export interface ApiConfigResponse {
   automatic_triage: boolean;
   alert_grouping_enabled?: boolean;
   remediation_generation_enabled?: boolean;
+  incident_intelligence_enabled?: boolean;
   default_config?: boolean;
 }
 
@@ -237,6 +238,7 @@ export interface SetupConfig {
   automaticTriage: boolean;
   alertGroupingEnabled: boolean;
   remediationGenerationEnabled: boolean;
+  incidentIntelligenceEnabled: boolean;
 }
 
 // Simple hash function for config comparison
@@ -488,7 +490,8 @@ export const mapApiToComponentConfig = (apiConfig: ApiConfigResponse): SetupConf
     orchestratorAgents: apiConfig.orchestrator_agents,
     automaticTriage: apiConfig.automatic_triage ?? false,
     alertGroupingEnabled: apiConfig.alert_grouping_enabled ?? true,
-    remediationGenerationEnabled: apiConfig.remediation_generation_enabled ?? true
+    remediationGenerationEnabled: apiConfig.remediation_generation_enabled ?? true,
+    incidentIntelligenceEnabled: apiConfig.incident_intelligence_enabled ?? false
   };
 };
 
@@ -666,6 +669,7 @@ export const mapComponentToApiConfig = (componentConfig: SetupConfig): ApiConfig
     automatic_triage: componentConfig.automaticTriage,
     alert_grouping_enabled: componentConfig.alertGroupingEnabled,
     remediation_generation_enabled: componentConfig.remediationGenerationEnabled,
+    incident_intelligence_enabled: componentConfig.incidentIntelligenceEnabled,
     default_config: false
   };
 };
