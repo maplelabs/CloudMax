@@ -18,10 +18,10 @@ export function IncidentIntelligenceToggle({ enabled, onToggle }: IncidentIntell
         </div>
         <div className="flex-1 ml-6">
           <div className="flex items-center gap-2">
-            <h3 className="font-bold" style={{fontSize:"15px"}}>Incident Intelligence</h3>
+            <h3 className="font-bold" style={{fontSize:"15px"}}>Runbook Intelligence</h3>
           </div>
           <p className="text-sm text-muted-foreground mt-1">
-            Enable or disable automatic incident creation and AI-generated runbook proposals after a triage completes
+            Uses past incidents to improve future triage and automatically drafts runbook proposals for human review when confidence is high.
           </p>
         </div>
       </div>
