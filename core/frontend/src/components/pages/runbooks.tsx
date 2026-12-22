@@ -32,13 +32,16 @@ import {
   Plus
 } from "lucide-react";
 import { cn } from "../ui/utils";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "../ui/tabs";
 import { useRunbooks, useDeleteRunbook, useBulkDeleteRunbooks, formatFileSize } from "../../hooks/useRunbooks";
+import { useRunbookProposals } from "../../hooks/useRunbookProposals";
 import { useDebounce } from "../../hooks/useDebounce";
 import { useConfig } from "../../hooks/useConfig";
 import { SearchInput } from "../runbooks/SearchInput";
 import { Runbook } from "../../types/runbooks";
 import { toast } from "sonner";
 import { AddRunbooksDialog } from "../dialogs/AddRunbooksDialog";
+import { RunbookReview } from "./runbook-review";
 
 // Legacy interface for compatibility with existing components
 export interface LegacyRunbook {
@@ -68,6 +71,9 @@ export function Runbooks({ onViewRunbook }: RunbooksProps) {
 
   // Bulk delete state
   const [selectedRunbookIds, setSelectedRunbookIds] = useState<Set<string>>(new Set());
+
+  // Pending runbook proposals (AI-drafted, awaiting review) -- powers the "Pending Review" tab badge
+  const { data: pendingProposals = [] } = useRunbookProposals();
   const bulkDeleteMutation = useBulkDeleteRunbooks();
 
   // Check if Confluence is configured using the existing useConfig hook
@@ -296,6 +302,15 @@ export function Runbooks({ onViewRunbook }: RunbooksProps) {
         confluenceConfigured={confluenceConfigured}
       />
 
+      <Tabs defaultValue="all">
+        <TabsList>
+          <TabsTrigger value="all" className="tab-title-text">All Runbooks</TabsTrigger>
+          <TabsTrigger value="pending-review" className="tab-title-text">
+            Pending Review{pendingProposals.length > 0 ? ` (${pendingProposals.length})` : ""}
+          </TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="all" className="mt-6">
       {/* Search and Filter Bar */}
       <div className="py-4">
         <div className="flex items-center justify-between gap-4">
@@ -639,6 +654,12 @@ export function Runbooks({ onViewRunbook }: RunbooksProps) {
           </>
         )}
       </Card>
+        </TabsContent>
+
+        <TabsContent value="pending-review" className="mt-6">
+          <RunbookReview />
+        </TabsContent>
+      </Tabs>
     </div>
   );
 }
