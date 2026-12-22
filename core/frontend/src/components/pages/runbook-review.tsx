@@ -182,9 +182,6 @@ export function RunbookReview() {
                           <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-muted-foreground">
                             <span>{sourceIncident.service_name}</span>
                             <span>Status: {sourceIncident.status}</span>
-                            <span>
-                              RCA: {sourceIncident.rca.confidence_level || "Unavailable"} confidence
-                            </span>
                           </div>
                           <p className="text-sm">
                             {sourceIncident.rca.root_cause_summary || "No RCA summary available."}

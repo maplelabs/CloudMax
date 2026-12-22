@@ -219,14 +219,7 @@ export const RemediationStepsTab = ({ alertId, remediation, remediationLoading }
         <div className="mt-4 grid gap-4 lg:grid-cols-2">
           <Card className="box-shadow rounded-lg">
             <CardContent className="space-y-3 p-6">
-              <div className="flex items-start justify-between gap-3">
-                <h3 className="font-semibold">Runbook Intelligence</h3>
-                {incident.rca.confidence_level && (
-                  <span className="rounded-full bg-muted px-3 py-1 text-xs">
-                    {incident.rca.confidence_level} confidence
-                  </span>
-                )}
-              </div>
+              <h3 className="font-semibold">Runbook Intelligence</h3>
               <p className="text-sm">{incident.rca.root_cause_summary}</p>
               {incident.rca.evidence_collected.length > 0 && (
                 <ul className="list-disc space-y-1 pl-5 text-sm text-muted-foreground">
