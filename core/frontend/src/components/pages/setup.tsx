@@ -19,6 +19,7 @@ import { ChaosSystemToggle } from "../setup/ChaosSystemToggle";
 import { AutomaticTriageToggle } from "../setup/AutomaticTriageToggle";
 import { AlertGroupingToggle } from "../setup/AlertGroupingToggle";
 import { RemediationGenerationToggle } from "../setup/RemediationGenerationToggle";
+import { IncidentIntelligenceToggle } from "../setup/IncidentIntelligenceToggle";
 import apiClient from "../../service/api";
 import { Card } from "../ui/card";
 
@@ -585,6 +586,12 @@ else if (isError || !config) {
             <RemediationGenerationToggle
               enabled={config.remediationGenerationEnabled}
               onToggle={(enabled) => setConfig((prev: any) => ({ ...prev, remediationGenerationEnabled: enabled }))}
+            />
+
+            {/* Incident Intelligence Toggle */}
+            <IncidentIntelligenceToggle
+              enabled={config.incidentIntelligenceEnabled}
+              onToggle={(enabled) => setConfig((prev: any) => ({ ...prev, incidentIntelligenceEnabled: enabled }))}
             />
 
             {/* Alert Triage Levels */}

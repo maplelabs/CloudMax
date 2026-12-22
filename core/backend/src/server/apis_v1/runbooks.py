@@ -34,8 +34,14 @@ from src.server.models.api.runbooks import (
     RunbookListResponse,
     RunbookUpdateRequest,
 )
-from src.server.models.db import AppConfigDBModel, RunbookDBModel, UserDBModel
+from src.server.models.db import (
+    AppConfigDBModel,
+    RunbookDBModel,
+    TrackedServiceDBModel,
+    UserDBModel,
+)
 from src.server.services.confluence import ConfluenceService
+from src.server.services.incident_intelligence import record_runbook_usage
 from src.server.utilities.embedding_manager import get_embedding_manager_async
 
 logger = logging.getLogger(__name__)
@@ -364,7 +370,7 @@ async def _process_runbook_request(
 @router.get("")
 async def list_runbooks(
         request: RunbookListRequest = Depends(),
-        current_user: str = Depends(get_current_user),
+        current_user: UserDBModel = Depends(get_current_user),
         session: AsyncSession = Depends(get_db_session)
 ) -> RunbookListResponse:
     """
@@ -382,7 +388,7 @@ async def list_runbooks(
 @router.get("/{id}")
 async def get_runbook(
         id: str,
-        current_user: str = Depends(get_current_user),
+        current_user: UserDBModel = Depends(get_current_user),
         session: AsyncSession = Depends(get_db_session)
 ) -> RunbookDetailResponse:
     """
@@ -406,15 +412,24 @@ async def get_runbook(
             logger.warning(f"Runbook not found: {id}")
             raise HTTPException(status_code=404, detail=f"Runbook with ID '{id}' not found")
 
-        logger.info(f"Successfully retrieved runbook: {runbook.title}")
-
-        return RunbookDetailResponse(
+        await record_runbook_usage(
+            session,
+            runbook_id=runbook.id,
+            event_type="view",
+            actor_user_id=(
+                current_user.id if isinstance(current_user.id, int) else None
+            ),
+        )
+        response = RunbookDetailResponse(
             id=str(runbook.id),
             name=runbook.title,
             created_at=runbook.created_at,
             updated_at=runbook.updated_at,
             content=runbook.content
         )
+        await session.commit()
+        logger.info(f"Successfully retrieved runbook: {runbook.title}")
+        return response
 
     except HTTPException:
 
@@ -619,7 +634,7 @@ async def _process_single_file_upload(
 async def update_runbook(
         id: str,
         request: RunbookUpdateRequest,
-        current_user: str = Depends(get_current_user),
+        current_user: UserDBModel = Depends(get_current_user),
         session: AsyncSession = Depends(get_db_session)
 ):
     """
@@ -644,7 +659,11 @@ async def update_runbook(
         logger.info(f"Updating runbook '{id}'")
 
         # Check if runbook exists
-        query = select(RunbookDBModel).where(RunbookDBModel.id == int(id))
+        query = (
+            select(RunbookDBModel)
+            .where(RunbookDBModel.id == int(id))
+            .with_for_update()
+        )
         result = await session.execute(query)
         existing_runbook = result.scalar_one_or_none()
 
@@ -654,16 +673,15 @@ async def update_runbook(
                 detail=f"Runbook with ID '{id}' not found"
             )
 
-        # Prepare update data
-        update_data = {}
-
+        new_title = existing_runbook.title
+        new_content = existing_runbook.content
         if request.title is not None:
             if len(request.title.strip()) == 0:
                 raise HTTPException(
                     status_code=422,
                     detail="Title cannot be empty"
                 )
-            update_data['title'] = request.title.strip()
+            new_title = request.title.strip()
 
         if request.content is not None:
             if len(request.content.strip()) == 0:
@@ -671,22 +689,32 @@ async def update_runbook(
                     status_code=422,
                     detail="Content cannot be empty"
                 )
-            update_data['content'] = request.content
-            update_data['content_size_bytes'] = len(request.content.encode('utf-8'))
+            new_content = request.content
 
-            embedding = await _generate_embedding(request.content, f"runbook {id}")
-            if embedding:
-                update_data['embedding'] = embedding
-            else:
-                raise HTTPException(
-                    status_code=500,
-                    detail="Failed to generate embedding for updated content"
-                )
+        embedding = await _generate_and_validate_embedding(
+            f"{new_title}\n\n{new_content}",
+            f"runbook {id}",
+        )
 
         # Update in database
         try:
-            update_query = update(RunbookDBModel).where(RunbookDBModel.id == int(id)).values(**update_data)
-            await session.execute(update_query)
+            now = dt.now(timezone.utc)
+            existing_runbook.title = new_title
+            existing_runbook.content = new_content
+            existing_runbook.content_size_bytes = len(new_content.encode("utf-8"))
+            existing_runbook.embedding = embedding
+            existing_runbook.updated_at = now
+            existing_runbook.last_verified_at = now
+            existing_runbook.needs_review = False
+            existing_runbook.review_reason = None
+            if existing_runbook.service_id is not None:
+                service = await session.get(
+                    TrackedServiceDBModel, existing_runbook.service_id
+                )
+                if service is not None:
+                    existing_runbook.last_verified_deployment_count = (
+                        service.deployment_count
+                    )
             await session.commit()
 
         except Exception:

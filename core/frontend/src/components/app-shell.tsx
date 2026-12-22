@@ -19,13 +19,14 @@ import {
   ChevronRight,
   Users,
   BellIcon,
+  ClipboardCheck,
 } from "lucide-react";
 import { cn } from "./ui/utils";
 import { toast } from "sonner";
 import { authService } from "../service/auth";
 import { getUserInfoFromToken } from "../utils/jwt";
 
-export type NavigationPage = "overview" | "alerts" | "runbooks" | "setup" | "users";
+export type NavigationPage = "overview" | "alerts" | "runbooks" | "runbook-review" | "setup" | "users";
 
 interface AppShellProps {
   children: React.ReactNode;
@@ -49,6 +50,12 @@ const navigationItems = [
     label: "Runbooks",
     icon: BookOpen,
     path: "/runbooks"
+  },
+  {
+    id: "runbook-review" as NavigationPage,
+    label: "Runbook Review",
+    icon: ClipboardCheck,
+    path: "/runbooks/review"
   },
   {
     id: "setup" as NavigationPage,
@@ -162,7 +169,11 @@ export function AppShell({ children }: AppShellProps) {
           )}>
             {allNavigationItems.map((item) => {
               const Icon = item.icon;
-              const isActive = location.pathname === item.path || (item.path !== "/overview" && location.pathname.startsWith(item.path));
+              const isActive = item.path === "/runbooks"
+                ? location.pathname === item.path ||
+                  (location.pathname.startsWith("/runbooks/") && location.pathname !== "/runbooks/review")
+                : location.pathname === item.path ||
+                  (item.path !== "/overview" && location.pathname.startsWith(item.path));
 
               return (
                 <Link

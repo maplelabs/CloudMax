@@ -105,6 +105,9 @@ class AppConfig(TimestampMixin, Base):
     # Remediation (Remedy Agent) generation enabled/disabled flag
     remediation_generation_enabled = Column(Boolean, nullable=False, default=True)
 
+    # Incident intelligence (auto-incident creation + AI runbook proposal generation) flag
+    incident_intelligence_enabled = Column(Boolean, nullable=False, default=False)
+
     # Alert grouping configuration
     alert_grouping_config = Column(
         JSONB,

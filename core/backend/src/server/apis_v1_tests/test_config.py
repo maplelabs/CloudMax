@@ -166,6 +166,93 @@ async def test_get_config_no_data_returns_default(client):
     assert data["deployment"] == "custom"
     assert data["alert_triage_config"]["enabled_severities"] == ["P1"]
     assert data["custom_deployment"]["primary_llm_config"]["api_key"] == ""
+    # incident_intelligence_enabled defaults to False on a fresh DB (unlike
+    # remediation_generation_enabled, which defaults True) -- it's a brand-new,
+    # unreviewed opt-in feature.
+    assert data["incident_intelligence_enabled"] is False
+
+
+async def test_config_incident_intelligence_enabled_round_trip(client):
+    """Test that incident_intelligence_enabled persists through POST then GET,
+    and defaults to False when omitted from the request."""
+    with patch('src.server.apis_v1.config.validate_all_connections_from_request') as mock_validate:
+        mock_validate.return_value = {
+            "primary_llm": {"success": True, "message": "Connection successful", "response_time_ms": 100},
+            "embedding": {"success": True, "message": "Connection successful", "response_time_ms": 100},
+            "mcp_ObservabilitySystem.GRAFANA": {"success": True, "message": "Connection successful",
+                                                "response_time_ms": 100},
+            "code_triaging": {"success": True, "message": "Connection successful", "response_time_ms": 100}
+        }
+
+        base_config_data = {
+            "alert_triage_config": {"enabled_severities": ["P1", "P2"]},
+            "deployment": "custom",
+            "custom_deployment": {
+                "primary_llm_config": {
+                    "llm_type": "azure-openai",
+                    "api_key": "test-key",
+                    "endpoint_url": "https://test.openai.azure.com/",
+                    "deployment_name": "gpt-4",
+                    "api_version": "2024-02-01",
+                    "price_usd_per_1k_ip_tokens": 0.01,
+                    "price_usd_per_1k_op_tokens": 0.03
+                },
+                "embedding_config": {
+                    "embedding_type": "azure-openai",
+                    "api_key": "test-key",
+                    "endpoint_url": "https://test-embedding.openai.azure.com/",
+                    "deployment_name": "text-embedding-3-large",
+                    "api_version": "2024-02-01"
+                }
+            },
+            "mcp_connections": {
+                "systems": [
+                    {
+                        "observability_system": "grafana",
+                        "enabled": True,
+                        "connection_config": {
+                            "connection_type": "streamable-http",
+                            "endpoint_url": "http://grafana:3000/mcp",
+                            "http_headers": []
+                        }
+                    }
+                ]
+            },
+            "code_triaging_agent": {
+                "enabled": False,
+                "base_url": "",
+                "api_key": "",
+                "notes": "",
+                "timeout_seconds": 30,
+                "max_retries": 3
+            },
+            "orchestrator_agents": 5,
+            "chaos_system_enabled": False
+        }
+
+        # POST without the field at all -> should default to False, not error
+        response = await client.post("/v1/config", json=base_config_data)
+        assert response.status_code == 200
+
+        response = await client.get("/v1/config")
+        assert response.status_code == 200
+        assert response.json()["incident_intelligence_enabled"] is False
+
+        # PUT (update) with the field explicitly set True -> should persist as True
+        response = await client.put("/v1/config", json={**base_config_data, "incident_intelligence_enabled": True})
+        assert response.status_code == 200
+
+        response = await client.get("/v1/config")
+        assert response.status_code == 200
+        assert response.json()["incident_intelligence_enabled"] is True
+
+        # PUT (update) with the field explicitly set back to False -> should persist as False
+        response = await client.put("/v1/config", json={**base_config_data, "incident_intelligence_enabled": False})
+        assert response.status_code == 200
+
+        response = await client.get("/v1/config")
+        assert response.status_code == 200
+        assert response.json()["incident_intelligence_enabled"] is False
 
 
 async def test_get_config_database_error(client):

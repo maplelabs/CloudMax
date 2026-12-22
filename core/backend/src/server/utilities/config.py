@@ -394,6 +394,14 @@ async def get_app_config(db_session: AsyncSession, use_cache: bool = True) -> Di
     else:
         config["remediation_generation_enabled"] = True
 
+    # ==================== INCIDENT INTELLIGENCE CONFIGURATION ====================
+    if db_config:
+        config["incident_intelligence_enabled"] = (
+            db_config.incident_intelligence_enabled if hasattr(db_config, 'incident_intelligence_enabled') else False
+        )
+    else:
+        config["incident_intelligence_enabled"] = False
+
     # Cache the config
     if use_cache:
         _config_cache = config
@@ -668,9 +676,35 @@ async def is_remediation_generation_enabled() -> bool:
         return False
 
 
+async def is_incident_intelligence_enabled() -> bool:
+    """
+    Check if incident intelligence (auto-incident creation + AI runbook proposal
+    generation) is enabled in the database configuration.
+
+    Unlike remediation_generation_enabled, this defaults to False in every case
+    -- missing key, fresh DB, or a DB read failure -- because it is a brand-new,
+    unreviewed feature opt-in, not an established one being extended. It also
+    gates a real LLM call (similarity-context embedding + proposal generation),
+    so a DB read failure should never silently enable it.
+
+    Returns:
+        bool: True if incident intelligence is enabled, False otherwise (fail closed)
+    """
+    try:
+        # Create a database session using the session factory directly
+        async with async_db_session() as db_session:
+            # IMPORTANT: use_cache=False to ensure feature flags are always fresh
+            # Feature flags must take effect immediately when changed via Setup UI
+            config = await get_app_config(db_session, use_cache=False)
+            return config.get("incident_intelligence_enabled", False)
+    except Exception:
+        logger.exception(f"Failed to load incident intelligence config from database")
+        return False
+
+
 async def is_alert_grouping_enabled() -> bool:
     """
-    Check if alert grouping is enabled in the database configuration.
+    Check if alert grouping is enabled in the database configuration."
 
     When alert grouping is enabled, incoming alerts are processed by background
     workers for intelligent grouping and correlation. When disabled, alerts are

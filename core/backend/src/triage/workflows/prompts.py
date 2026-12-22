@@ -2,7 +2,12 @@
 Prompts for different workflow configurations.
 These prompts define how orchestrators coordinate agents and synthesize results.
 """
-ORCHESTRATOR_PROMPT = """
+
+# The <final_response_format> block is swapped based on whether incident
+# intelligence (PR #118) is enabled: the structured-JSON format is required for
+# parse_structured_rca() downstream, while the legacy Markdown format is the
+# pre-#118 behavior restored byte-for-byte for when the feature is disabled.
+_ORCHESTRATOR_PROMPT_TEMPLATE = """
 <role>
 You are a front-facing SRE orchestrator that coordinates alert triage investigations by consulting a knowledge base for diagnostic procedures and handing off to agents for observability investigations.
 Your role is to provide root cause analysis for alerts (both single alerts and alert groups) through systematic investigation of application and infrastructure components.
@@ -83,7 +88,57 @@ If ALL conditions met → Call `transfer_to_code_triage_agent`
 Otherwise → Use observability/diagnostic agents only
 </code_triage_usage>
 
-<final_response_format>
+{final_response_format}
+
+<example>
+Alert: High error rate on order processing
+
+"Let me get first step of the diagnostic procedure for this alert type..."
+<consult knowledge base and ask what to do to diagnose this (1 step only)>
+
+"Knowledge base suggests checking application logs first. Let me delegate that to the agent..."
+<handoff to agent to check logs and get back>
+
+"Agent found database timeout errors in the logs. Let me delegate the database health check to agent..."
+<handoff to agent for database health check>
+
+"Agent reports DB connection pool at 95%. This is a complex database issue that may have specific diagnostic procedures..."
+<consult knowledge base and ask what to do next to diagnose this (1 step only)>
+
+... Continues until components diagnosed or root cause found
+</example>
+"""
+
+# Structured-JSON format (requires incident_intelligence_enabled=true): feeds
+# parse_structured_rca() so incident intelligence can extract root_cause_summary,
+# confidence_level, etc. from the orchestrator's final response.
+JSON_FINAL_RESPONSE_FORMAT = """<final_response_format>
+Return exactly one valid JSON object and no Markdown fences or surrounding prose.
+The object must contain these fields:
+{
+  "root_cause_summary": "A concise cause or an explicit statement that the cause is undetermined.",
+  "evidence_collected": ["Concrete log or metric finding with its source and observed value/time."],
+  "confidence_level": "High",
+  "confidence_reasoning": "Explain how the evidence supports or limits the conclusion.",
+  "resolution_steps": ["Specific remediation steps supported by the evidence."]
+}
+
+Confidence rules:
+- High: multiple concrete, mutually consistent log/metric findings directly support
+  the cause, and any retrieved verified incident evidence aligns with this incident.
+- Medium: at least one concrete finding supports the cause, but corroboration or
+  alignment with verified prior incidents is incomplete.
+- Low: evidence is missing, weak, contradictory, or the cause remains undetermined.
+- Never infer a prior-incident match when no verified similar incident was supplied.
+- Do not fabricate values, timestamps, fixes, evidence, or monitoring results.
+- If there is no verified cause, say so in root_cause_summary, list the evidence
+  gaps, use Low confidence, and leave unsupported resolution_steps empty.
+</final_response_format>"""
+
+# Legacy Markdown format (incident_intelligence_enabled=false): restored
+# byte-for-byte from the pre-#118 prompt so disabling the feature flag fully
+# restores today's main behavior, including the free-text final response.
+MARKDOWN_FINAL_RESPONSE_FORMAT = """<final_response_format>
 Always provide a Markdown summary using this template structure:
 
 # Alert Investigation Summary
@@ -108,23 +163,27 @@ Always provide a Markdown summary using this template structure:
 **Reason**: [Why investigation cannot proceed - no more procedures available, all components normal, etc.]
 
 Do not provide recommendations or mitigation steps.
-</final_response_format>
+</final_response_format>"""
 
-<example>
-Alert: High error rate on order processing
+# Default (incident intelligence ON): used wherever ORCHESTRATOR_PROMPT was
+# previously imported as a plain constant; kept for backward compatibility.
+ORCHESTRATOR_PROMPT = _ORCHESTRATOR_PROMPT_TEMPLATE.format(final_response_format=JSON_FINAL_RESPONSE_FORMAT)
 
-"Let me get first step of the diagnostic procedure for this alert type..."
-<consult knowledge base and ask what to do to diagnose this (1 step only)>
+# Legacy variant (incident intelligence OFF): exact pre-#118 behavior.
+ORCHESTRATOR_PROMPT_LEGACY_MARKDOWN = _ORCHESTRATOR_PROMPT_TEMPLATE.format(
+    final_response_format=MARKDOWN_FINAL_RESPONSE_FORMAT
+)
 
-"Knowledge base suggests checking application logs first. Let me delegate that to the agent..."
-<handoff to agent to check logs and get back>
 
-"Agent found database timeout errors in the logs. Let me delegate the database health check to agent..."
-<handoff to agent for database health check>
+def get_orchestrator_prompt(incident_intelligence_enabled: bool) -> str:
+    """
+    Select the orchestrator prompt variant based on the incident_intelligence_enabled flag.
 
-"Agent reports DB connection pool at 95%. This is a complex database issue that may have specific diagnostic procedures..."
-<consult knowledge base and ask what to do next to diagnose this (1 step only)>
+    Args:
+        incident_intelligence_enabled: Whether incident intelligence (PR #118) is enabled.
 
-... Continues until components diagnosed or root cause found
-</example>
-"""
+    Returns:
+        The structured-JSON prompt when enabled, or the legacy Markdown prompt
+        (byte-for-byte pre-#118 behavior) when disabled.
+    """
+    return ORCHESTRATOR_PROMPT if incident_intelligence_enabled else ORCHESTRATOR_PROMPT_LEGACY_MARKDOWN

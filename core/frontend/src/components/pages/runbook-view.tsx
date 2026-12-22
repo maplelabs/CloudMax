@@ -7,6 +7,11 @@ import { Calendar, Loader2, Edit3, Save, X, ChevronLeftIcon } from "lucide-react
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import Editor from "@monaco-editor/react";
+import { toast } from "sonner";
+import {
+  useRestoreRunbookVersion,
+  useRunbookVersions,
+} from "../../hooks/useRunbookProposals";
 
 interface RunbookViewProps {
   runbook: {
@@ -33,6 +38,15 @@ export function RunbookView({ runbook, onBack }: RunbookViewProps) {
   } = useRunbook(runbook.id);
 
   const updateMutation = useUpdateRunbook();
+  const parsedRunbookId = Number(runbook.id);
+  const runbookId = Number.isSafeInteger(parsedRunbookId) ? parsedRunbookId : null;
+  const {
+    data: versions = [],
+    isLoading: versionsLoading,
+    isError: versionsError,
+    error: versionsLoadError,
+  } = useRunbookVersions(runbookId);
+  const restoreVersion = useRestoreRunbookVersion();
 
   const handleEdit = () => {
     setIsEditing(true);
@@ -223,6 +237,86 @@ export function RunbookView({ runbook, onBack }: RunbookViewProps) {
                       {runbookResponse.content}
                     </ReactMarkdown>
                   </div>
+                  <section className="mt-8 border-t pt-6">
+                    <h2 className="text-lg font-semibold">Version history</h2>
+                    <p className="mt-1 text-sm text-muted-foreground">
+                      Approved snapshots are immutable. Restoring one creates a
+                      new version and keeps the current history intact.
+                    </p>
+                    {versionsLoading && (
+                      <p className="mt-3 text-sm text-muted-foreground">
+                        Loading version history...
+                      </p>
+                    )}
+                    {versionsError && (
+                      <p className="mt-3 text-sm text-destructive">
+                        Failed to load versions: {versionsLoadError instanceof Error
+                          ? versionsLoadError.message
+                          : "Unknown error"}
+                      </p>
+                    )}
+                    {!versionsLoading && !versionsError && versions.length === 0 && (
+                      <p className="mt-3 text-sm text-muted-foreground">
+                        No approved version snapshots yet.
+                      </p>
+                    )}
+                    <div className="mt-4 space-y-3">
+                      {versions.map((version, index) => (
+                        <div
+                          key={version.id}
+                          className="flex flex-wrap items-center justify-between gap-3 rounded-md border p-3"
+                        >
+                          <div>
+                            <p className="font-medium">
+                              Version {version.version_number}
+                              {version.restored_from_version_id !== null
+                                ? ` · restored from snapshot ${version.restored_from_version_id}`
+                                : ""}
+                            </p>
+                            <p className="text-sm text-muted-foreground">
+                              {version.change_summary} ·{" "}
+                              {new Date(version.approved_at).toLocaleString()}
+                            </p>
+                          </div>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={
+                              index === 0 ||
+                              restoreVersion.isPending ||
+                              runbookId === null
+                            }
+                            onClick={async () => {
+                              if (
+                                runbookId === null ||
+                                !window.confirm(
+                                  `Restore version ${version.version_number}? This creates a new version.`,
+                                )
+                              ) {
+                                return;
+                              }
+                              try {
+                                await restoreVersion.mutateAsync({
+                                  runbookId,
+                                  versionId: version.id,
+                                });
+                                await refetch();
+                                toast.success("Runbook restored as a new version");
+                              } catch (restoreError) {
+                                toast.error(
+                                  restoreError instanceof Error
+                                    ? restoreError.message
+                                    : "Failed to restore runbook version",
+                                );
+                              }
+                            }}
+                          >
+                            Restore
+                          </Button>
+                        </div>
+                      ))}
+                    </div>
+                  </section>
                 </div>
               </ScrollArea>
             )}

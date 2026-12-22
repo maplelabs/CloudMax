@@ -16,13 +16,13 @@ from langgraph.graph import StateGraph
 from langgraph_supervisor import create_supervisor
 from langgraph_supervisor.handoff import create_handoff_tool
 
-from src.server.utilities.config import has_enabled_diagnostic_mcp_servers
+from src.server.utilities.config import has_enabled_diagnostic_mcp_servers, is_incident_intelligence_enabled
 from src.server.utilities.llm_manager import get_primary_llm_async
 from src.server.utilities.code_triage_config import get_code_triage_config
 from src.triage.agent_tools import search_in_knowledge_base, parse_relative_time
 from src.triage.agents import (KafkaObservabilityAgent, KubernetesObservabilityAgent, APMObservabilityAgent,
                                DatabaseObservabilityAgent, DiagnosticTestsAgent, CodeTriageAgent)
-from src.triage.workflows.prompts import ORCHESTRATOR_PROMPT
+from src.triage.workflows.prompts import get_orchestrator_prompt
 
 # Set up logger
 logger = logging.getLogger(__name__)
@@ -90,6 +90,11 @@ class OrchestratorWorkflow:
         """
         # Check if diagnostic MCP servers are enabled before building diagnostic agent
         diagnostic_enabled = await has_enabled_diagnostic_mcp_servers()
+
+        # Select the orchestrator's final-response format based on the incident
+        # intelligence flag: structured JSON (feeds parse_structured_rca) when on,
+        # or the legacy free-text Markdown format (today's main behavior) when off.
+        incident_intelligence_enabled = await is_incident_intelligence_enabled()
 
         # Initialize all specialist agents in orchestrator mode
         kafka_observability_agent = await KafkaObservabilityAgent.build(workflow_mode="orchestrator")
@@ -223,7 +228,7 @@ class OrchestratorWorkflow:
             model=await get_primary_llm_async(),
             agents=agents_list,
             tools=all_tools,
-            prompt=ORCHESTRATOR_PROMPT,
+            prompt=get_orchestrator_prompt(incident_intelligence_enabled),
             supervisor_name="Alert_Triage_Orchestrator",
             add_handoff_messages=True,  # Enable handoff message tracking in conversation history
             parallel_tool_calls=False,  # Disable parallel tool calls for better sequential reasoning

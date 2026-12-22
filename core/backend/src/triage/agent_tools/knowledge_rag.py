@@ -52,6 +52,41 @@ def format_selected_runbooks(selected_documents) -> str:
     
     return "\n\n" + "="*80 + "\n\n".join(parts)
 
+async def _record_investigation_usage(selected_docs: list) -> None:
+    """
+    Best-effort usage-tracking signal: record that each LLM-selected runbook was cited
+    during an investigation (distinct from the existing manual 'view'/'incident_link'
+    events). Silent -- no new UI surface, purely feeds usage_count/last_used_at, already
+    read by scan_runbooks_for_review_async for staleness scans.
+
+    Gated behind incident_intelligence_enabled (consistent with "flag off = zero PR #118
+    behavior"), own session per runbook, own try/except -- a failure here must never
+    degrade or fail the RAG answer itself.
+    """
+    from src.server.utilities.config import is_incident_intelligence_enabled
+
+    if not await is_incident_intelligence_enabled():
+        return
+
+    from src.server.services.incident_intelligence import record_runbook_usage
+
+    for doc in selected_docs:
+        runbook_id = doc.metadata.get("runbook_id")
+        if not runbook_id:
+            continue
+        try:
+            async with async_db_session() as usage_session:
+                await record_runbook_usage(
+                    usage_session,
+                    runbook_id=int(runbook_id),
+                    event_type="investigation",
+                    actor_user_id=None,
+                )
+                await usage_session.commit()
+        except Exception:
+            logger.exception(f"Failed to record runbook usage for runbook_id={runbook_id}")
+
+
 async def search_in_knowledge_base_async(query: str) -> str:
     """
     Search the SRE knowledge base and generate an answer using RAG pipeline.
@@ -235,6 +270,8 @@ Answer:"""
             logger.info(
                 f"Final selection: {len(selected_docs)} runbooks selected by LLM: {doc_info}"
             )
+
+            await _record_investigation_usage(selected_docs)
 
             return format_selected_runbooks(selected_docs)
         except Exception:

@@ -163,3 +163,119 @@ class TestSearchInKnowledgeBaseAsync:
             result = await search_in_knowledge_base_async("query")
 
         assert "encountered an error while searching" in result
+
+
+@pytest.mark.asyncio
+class TestRecordInvestigationUsage:
+    """Phase 6: record_runbook_usage(event_type='investigation') hook."""
+
+    async def _run_with_mocks(
+        self,
+        rows,
+        llm_response_text,
+        incident_intelligence_enabled,
+        record_usage_mock=None,
+    ):
+        mock_embedding_model = MagicMock()
+        mock_embedding_model.aembed_query = AsyncMock(return_value=[0.1, 0.2, 0.3])
+        mock_embedding_manager = MagicMock()
+        mock_embedding_manager.get_embedding_model.return_value = mock_embedding_model
+
+        mock_db = AsyncMock()
+        mock_db.execute = AsyncMock(return_value=_FakeResult(rows))
+
+        @asynccontextmanager
+        async def fake_async_db_session():
+            yield mock_db
+
+        mock_llm = MagicMock()
+        mock_llm.invoke.return_value = MagicMock(content=llm_response_text)
+
+        if record_usage_mock is None:
+            record_usage_mock = AsyncMock()
+
+        with patch(
+            "src.triage.agent_tools.knowledge_rag.get_embedding_manager_async",
+            AsyncMock(return_value=mock_embedding_manager),
+        ), patch(
+            "src.triage.agent_tools.knowledge_rag.async_db_session",
+            fake_async_db_session,
+        ), patch(
+            "src.triage.agent_tools.knowledge_rag.get_secondary_llm_async",
+            AsyncMock(return_value=mock_llm),
+        ), patch(
+            "src.server.utilities.config.is_incident_intelligence_enabled",
+            AsyncMock(return_value=incident_intelligence_enabled),
+        ), patch(
+            "src.server.services.incident_intelligence.record_runbook_usage",
+            record_usage_mock,
+        ):
+            result = await search_in_knowledge_base_async("why is memory high?")
+
+        return result, record_usage_mock
+
+    async def test_flag_disabled_skips_usage_tracking_entirely(self):
+        """Default/off state: zero behavioral drift -- record_runbook_usage must never
+        even be attempted when incident_intelligence_enabled is False."""
+        rows = [_FakeRow(5, "Memory Runbook", "Investigate memory usage", 0.1)]
+        result, record_usage_mock = await self._run_with_mocks(
+            rows=rows,
+            llm_response_text='["runbook:5"]',
+            incident_intelligence_enabled=False,
+        )
+
+        assert "Memory Runbook" in result
+        record_usage_mock.assert_not_called()
+
+    async def test_successful_call_records_usage_for_each_selected_runbook_only(self):
+        """Only the final selected_docs (post similarity + hard-limit filtering) are
+        tracked -- not every retrieved candidate."""
+        rows = [
+            _FakeRow(5, "Memory Runbook", "Investigate memory usage", 0.1),
+            _FakeRow(9, "Unrelated Runbook", "Something else entirely", 0.15),
+        ]
+        record_usage_mock = AsyncMock()
+        result, record_usage_mock = await self._run_with_mocks(
+            rows=rows,
+            llm_response_text='["runbook:5"]',  # LLM only selects runbook 5
+            incident_intelligence_enabled=True,
+            record_usage_mock=record_usage_mock,
+        )
+
+        assert "Memory Runbook" in result
+        assert "Unrelated Runbook" not in result
+        record_usage_mock.assert_awaited_once()
+        _, kwargs = record_usage_mock.call_args
+        assert kwargs["runbook_id"] == 5
+        assert kwargs["event_type"] == "investigation"
+        assert kwargs["actor_user_id"] is None
+
+    async def test_usage_tracking_db_failure_does_not_affect_rag_answer(self):
+        """A forced DB failure while recording usage must never degrade or fail the
+        RAG tool's own answer."""
+        rows = [_FakeRow(5, "Memory Runbook", "Investigate memory usage", 0.1)]
+        record_usage_mock = AsyncMock(side_effect=RuntimeError("DB connection lost"))
+        result, record_usage_mock = await self._run_with_mocks(
+            rows=rows,
+            llm_response_text='["runbook:5"]',
+            incident_intelligence_enabled=True,
+            record_usage_mock=record_usage_mock,
+        )
+
+        assert "Memory Runbook" in result
+        assert "Investigate memory usage" in result
+        record_usage_mock.assert_awaited_once()
+
+    async def test_no_runbooks_selected_skips_usage_tracking(self):
+        """When the LLM selects nothing, there is nothing to record (and the function
+        returns early before reaching the usage-tracking hook)."""
+        record_usage_mock = AsyncMock()
+        result, record_usage_mock = await self._run_with_mocks(
+            rows=[_FakeRow(1, "Memory Runbook", "content here", 0.1)],
+            llm_response_text="[]",
+            incident_intelligence_enabled=True,
+            record_usage_mock=record_usage_mock,
+        )
+
+        assert "don't have relevant information" in result
+        record_usage_mock.assert_not_called()

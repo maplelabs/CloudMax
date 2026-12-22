@@ -551,3 +551,216 @@ async def test_record_group_remediation_step_decision_409_on_stale_plan_version(
         )
 
     assert exc_info.value.status_code == 409
+
+
+# ---------------------------------------------------------------------------
+# Phase 4 step 4: runbook auto-proposal hook on APPROVED decisions
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_approve_alert_step_skips_auto_propose_when_flag_disabled(monkeypatch):
+    """Default/off state: incident_intelligence_enabled is False, so the new hook must
+    not even attempt to resolve an incident -- zero behavioral drift from pre-Phase-4."""
+
+    async def fake_resolve(id, session):
+        return RemediationSubjectType.ALERT, 1, _sample_plan(), Status.SUCCESS, None
+
+    approval_row = make_approval_row(RemediationSubjectType.ALERT, 1, 0, "approved", approved_by="alice")
+
+    async def fake_upsert(session, subject_type, subject_id, step_index, decision, approver, reason):
+        return approval_row
+
+    monkeypatch.setattr(alerts, "_resolve_alert_remediation_subject", fake_resolve)
+    monkeypatch.setattr(alerts, "upsert_remediation_step_approval", fake_upsert)
+    monkeypatch.setattr(
+        "src.server.utilities.config.is_incident_intelligence_enabled",
+        AsyncMock(return_value=False),
+    )
+    incident_lookup = AsyncMock()
+    monkeypatch.setattr(
+        "src.server.services.incident_intelligence.incident_id_for_remediation_subject",
+        incident_lookup,
+    )
+
+    session = MagicMock()
+    result = await alerts._record_alert_remediation_step_decision(
+        "1", 0, RemediationApprovalStatus.APPROVED, None, MagicMock(username="alice"), session
+    )
+
+    assert result.step_index == 0
+    incident_lookup.assert_not_called()
+    session.commit.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_approve_alert_step_triggers_auto_propose_when_eligible(monkeypatch):
+    async def fake_resolve(id, session):
+        return RemediationSubjectType.ALERT, 1, _sample_plan(), Status.SUCCESS, None
+
+    approval_row = make_approval_row(RemediationSubjectType.ALERT, 1, 0, "approved", approved_by="alice")
+
+    async def fake_upsert(session, subject_type, subject_id, step_index, decision, approver, reason):
+        return approval_row
+
+    monkeypatch.setattr(alerts, "_resolve_alert_remediation_subject", fake_resolve)
+    monkeypatch.setattr(alerts, "upsert_remediation_step_approval", fake_upsert)
+    monkeypatch.setattr(
+        "src.server.utilities.config.is_incident_intelligence_enabled",
+        AsyncMock(return_value=True),
+    )
+    incident_lookup = AsyncMock(return_value=42)
+    maybe_propose = AsyncMock(return_value=MagicMock(id=99))
+    monkeypatch.setattr(
+        "src.server.services.incident_intelligence.incident_id_for_remediation_subject",
+        incident_lookup,
+    )
+    monkeypatch.setattr(
+        "src.server.services.incident_intelligence.maybe_auto_propose_runbook",
+        maybe_propose,
+    )
+
+    session = MagicMock()
+    session.commit = AsyncMock()
+    result = await alerts._record_alert_remediation_step_decision(
+        "1", 0, RemediationApprovalStatus.APPROVED, None, MagicMock(username="alice"), session
+    )
+
+    assert result.step_index == 0
+    incident_lookup.assert_awaited_once_with(session, RemediationSubjectType.ALERT, 1)
+    maybe_propose.assert_awaited_once_with(session, 42)
+    session.commit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_approve_alert_step_does_not_touch_auto_propose_on_rejection(monkeypatch):
+    async def fake_resolve(id, session):
+        return RemediationSubjectType.ALERT, 1, _sample_plan(), Status.SUCCESS, None
+
+    approval_row = make_approval_row(RemediationSubjectType.ALERT, 1, 0, "rejected", approved_by="alice")
+
+    async def fake_upsert(session, subject_type, subject_id, step_index, decision, approver, reason):
+        return approval_row
+
+    monkeypatch.setattr(alerts, "_resolve_alert_remediation_subject", fake_resolve)
+    monkeypatch.setattr(alerts, "upsert_remediation_step_approval", fake_upsert)
+    is_enabled = AsyncMock(return_value=True)
+    monkeypatch.setattr("src.server.utilities.config.is_incident_intelligence_enabled", is_enabled)
+
+    session = MagicMock()
+    result = await alerts._record_alert_remediation_step_decision(
+        "1", 0, RemediationApprovalStatus.REJECTED, "nope", MagicMock(username="alice"), session
+    )
+
+    assert result.step_index == 0
+    is_enabled.assert_not_called()
+    session.commit.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_approve_alert_step_swallows_auto_propose_failure_and_still_returns_200(monkeypatch):
+    """Phase 4 step 4 regression test (plan item 5f): a failure in the new auto-propose
+    hook must never turn an already-successful approval into a 500/exception -- the
+    approval response must still be returned normally."""
+
+    async def fake_resolve(id, session):
+        return RemediationSubjectType.ALERT, 1, _sample_plan(), Status.SUCCESS, None
+
+    approval_row = make_approval_row(RemediationSubjectType.ALERT, 1, 0, "approved", approved_by="alice")
+
+    async def fake_upsert(session, subject_type, subject_id, step_index, decision, approver, reason):
+        return approval_row
+
+    monkeypatch.setattr(alerts, "_resolve_alert_remediation_subject", fake_resolve)
+    monkeypatch.setattr(alerts, "upsert_remediation_step_approval", fake_upsert)
+    monkeypatch.setattr(
+        "src.server.utilities.config.is_incident_intelligence_enabled",
+        AsyncMock(return_value=True),
+    )
+    monkeypatch.setattr(
+        "src.server.services.incident_intelligence.incident_id_for_remediation_subject",
+        AsyncMock(side_effect=RuntimeError("DB connection lost")),
+    )
+
+    session = MagicMock()
+    session.rollback = AsyncMock()
+    result = await alerts._record_alert_remediation_step_decision(
+        "1", 0, RemediationApprovalStatus.APPROVED, None, MagicMock(username="alice"), session
+    )
+
+    assert result.step_index == 0
+    assert result.status == RemediationApprovalStatus.APPROVED
+    session.rollback.assert_awaited_once()
+    session.commit.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_approve_group_step_triggers_auto_propose_when_eligible(monkeypatch):
+    group = MagicMock(id=1, remediation_steps=_sample_plan())
+    approval_row = make_approval_row(RemediationSubjectType.GROUP, 1, 0, "approved", approved_by="bob")
+
+    async def fake_get_group(id, session):
+        return group
+
+    async def fake_upsert(session, subject_type, subject_id, step_index, decision, approver, reason):
+        return approval_row
+
+    monkeypatch.setattr(alert_groups, "_get_alert_group_or_404", fake_get_group)
+    monkeypatch.setattr(alert_groups, "upsert_remediation_step_approval", fake_upsert)
+    monkeypatch.setattr(
+        "src.server.utilities.config.is_incident_intelligence_enabled",
+        AsyncMock(return_value=True),
+    )
+    incident_lookup = AsyncMock(return_value=77)
+    maybe_propose = AsyncMock(return_value=MagicMock(id=100))
+    monkeypatch.setattr(
+        "src.server.services.incident_intelligence.incident_id_for_remediation_subject",
+        incident_lookup,
+    )
+    monkeypatch.setattr(
+        "src.server.services.incident_intelligence.maybe_auto_propose_runbook",
+        maybe_propose,
+    )
+
+    session = MagicMock()
+    session.commit = AsyncMock()
+    result = await alert_groups._record_group_remediation_step_decision(
+        "1", 0, RemediationApprovalStatus.APPROVED, None, MagicMock(username="bob"), session
+    )
+
+    assert result.step_index == 0
+    incident_lookup.assert_awaited_once_with(session, RemediationSubjectType.GROUP, 1)
+    maybe_propose.assert_awaited_once_with(session, 77)
+    session.commit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_approve_group_step_swallows_auto_propose_failure_and_still_returns_200(monkeypatch):
+    group = MagicMock(id=1, remediation_steps=_sample_plan())
+    approval_row = make_approval_row(RemediationSubjectType.GROUP, 1, 0, "approved", approved_by="bob")
+
+    async def fake_get_group(id, session):
+        return group
+
+    async def fake_upsert(session, subject_type, subject_id, step_index, decision, approver, reason):
+        return approval_row
+
+    monkeypatch.setattr(alert_groups, "_get_alert_group_or_404", fake_get_group)
+    monkeypatch.setattr(alert_groups, "upsert_remediation_step_approval", fake_upsert)
+    monkeypatch.setattr(
+        "src.server.utilities.config.is_incident_intelligence_enabled",
+        AsyncMock(return_value=True),
+    )
+    monkeypatch.setattr(
+        "src.server.services.incident_intelligence.incident_id_for_remediation_subject",
+        AsyncMock(side_effect=RuntimeError("boom")),
+    )
+
+    session = MagicMock()
+    session.rollback = AsyncMock()
+    result = await alert_groups._record_group_remediation_step_decision(
+        "1", 0, RemediationApprovalStatus.APPROVED, None, MagicMock(username="bob"), session
+    )
+
+    assert result.step_index == 0
+    session.rollback.assert_awaited_once()
+    session.commit.assert_not_called()

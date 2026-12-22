@@ -34,6 +34,7 @@ export function AlertGroupDetails() {
 
   // Fetch alert group data
   const { data: groupData, isLoading, error, refetch } = useAlertGroupDetail(groupId || "");
+  const alertCount = groupData?.alerts.length ?? 0;
   const { data: triageData, refetch: refetchTriage } = useGroupTriage(groupId || "");
   const { data: rcaData, refetch: refetchRCA } = useGroupRootCause(groupId || "");
   const { data: remediationData, refetch: refetchRemediation } = useGroupRemediationSteps(groupId || "");
@@ -117,7 +118,7 @@ export function AlertGroupDetails() {
     try {
       const response = await apiClient.delete(`/alert-groups/${groupId}`);
 
-      toast.success(response.data.message || `Group deleted successfully. ${groupData.alerts.length} alert(s) are now ungrouped.`);
+      toast.success(response.data.message || `Group deleted successfully. ${alertCount} alert(s) are now ungrouped.`);
       setShowDeleteDialog(false);
 
       // Navigate back to alerts page, ungrouped tab
@@ -253,7 +254,7 @@ export function AlertGroupDetails() {
               </TabsContent>
 
               <TabsContent value="root-cause" className="flex-1 mt-6">
-                <GroupRootCauseTab rootCause={rcaData} />
+                <GroupRootCauseTab groupId={groupId || ""} rootCause={rcaData} />
               </TabsContent>
 
               <TabsContent value="remediation-steps" className="flex-1 mt-6">
@@ -276,7 +277,7 @@ export function AlertGroupDetails() {
                     // Use actual status from backend if available
                     evaluationData?.status ||
                     // Fallback: If scores exist, evaluation is successful
-                    (evaluationData?.score_criteria_cards?.length > 0 ? "success" : "pending")
+                    ((evaluationData?.score_criteria_cards?.length ?? 0) > 0 ? "success" : "pending")
                   }
                 />
               </TabsContent>
@@ -300,7 +301,7 @@ export function AlertGroupDetails() {
         open={showDeleteDialog}
         onOpenChange={setShowDeleteDialog}
         groupName={groupData.group_name}
-        alertCount={groupData.alerts.length}
+        alertCount={alertCount}
         onConfirm={handleDeleteGroup}
         isDeleting={isDeleting}
       />

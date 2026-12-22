@@ -268,6 +268,32 @@ async def schedule_stuck_group_cleanup_job():
         raise
 
 
+async def schedule_incident_intelligence_jobs():
+    """Schedule the daily stale-runbook review scan."""
+    from src.server.async_workers.runbook_maintenance_job import (
+        scan_runbooks_for_review,
+    )
+
+    scheduler = get_scheduler(get_triage_queue_name())
+    scheduled_functions = ("scan_runbooks_for_review",)
+    for job in scheduler.get_jobs():
+        if any(name in job.func_name for name in scheduled_functions):
+            scheduler.cancel(job)
+
+    now = datetime.now(timezone.utc)
+    review_job = scheduler.schedule(
+        scheduled_time=now,
+        func=scan_runbooks_for_review,
+        interval=24 * 60 * 60,
+        repeat=None,
+    )
+    logger.info(
+        "Scheduled runbook review scan (%s)",
+        review_job.id,
+    )
+    return review_job.id
+
+
 async def main_async():
     """
     Main async function to schedule all periodic jobs.
@@ -282,7 +308,7 @@ async def main_async():
             If one job fails to schedule, others will still be scheduled.
     """
     logger.info("=" * 80)
-    logger.info("SCHEDULING PERIODIC JOBS (4-Job Architecture)")
+    logger.info("SCHEDULING PERIODIC JOBS")
     logger.info("=" * 80)
 
     scheduled_jobs = []
@@ -294,6 +320,7 @@ async def main_async():
         ("Job 2 (Ungrouped Retry + Standalone Triage)", schedule_ungrouped_retry_job),
         ("Job 3 (Group Triage Scheduler)", schedule_group_triage_job),
         ("Job 4 (Stuck Group Cleanup)", schedule_stuck_group_cleanup_job),
+        ("Incident Intelligence", schedule_incident_intelligence_jobs),
     ]
 
     # Schedule each job independently
