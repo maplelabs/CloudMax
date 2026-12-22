@@ -26,3 +26,15 @@ terraform {
 provider "azurerm" {
   features {}
 }
+
+# NOTE: the azapi provider's own retry controls (`maximum_busy_retry_attempts`
+# at the provider level, the `retry` block at the resource level) both
+# require azapi >= 2.3 -- confirmed unsupported against this module's pinned
+# `~> 1.13` ("Unsupported argument") via `terraform validate`. Not bumping
+# that constraint here without the ability to regression-test a 1.x -> 2.x
+# provider major-version jump against a real Azure subscription. See
+# azapi_resource.demo_vm's own comment in main.tf, and demo-create.yml's
+# `terraform apply` step, for how the transient-Azure-control-plane-error
+# class this would otherwise have covered is instead handled (a retry loop
+# one layer up, around the whole `terraform apply` invocation, which also
+# covers every other resource in this module, not just the VM).
