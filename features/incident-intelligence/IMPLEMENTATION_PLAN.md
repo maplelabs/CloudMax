@@ -69,10 +69,23 @@ phase, not just at the end, in case of interruption.
    /`runbook_versions` approach is a from-scratch, more elaborate redo of the same requirement,
    not a reintroduction of the reverted code; merging it is the natural way to finally close
    #88/#89/#90.
-2. Resolve conflicts in `triage_job.py`, `group_triage_service.py`,
-   `server/async_workers/group_triage_job.py`, `schedule_jobs.py` — these now also contain
-   remediation's hooks (`main` moved since #118 branched); keep both hook sets, sequenced as
-   triage → incident-intelligence → remediation. **Important file-split, verified against the
+2. **Already satisfied — verified, no code change needed.** This step assumed the rebase/merge
+   in step 1 would conflict in these four files (since `main` independently gained remediation's
+   hooks after #118 branched). It didn't need to: the *previous* merge (`ebd02869`, before this
+   session) already combined both hook sets correctly, and step 1's merge touched none of these
+   files (confirmed zero conflicts). Verified by reading all four files end-to-end, not just
+   grepping for hook names: `triage_job.py` runs `parse_structured_rca` / `update_incident_rca`
+   (lines 333–337) *before* the triage-SUCCESS commit, which is *before* the remediation enqueue
+   block (367+); `group_triage_job.py` runs `update_incident_rca` (255) *before* the
+   `group.triage_status = "completed"` commit, which is *before* its own remediation enqueue
+   block (275+) — both in the required triage → incident-intelligence → remediation order, with
+   no duplicated or dead code left over from the prior merge. `schedule_jobs.py` registers
+   `("Incident Intelligence", schedule_incident_intelligence_jobs)` exactly once in the resilient
+   scheduling loop, alongside remediation's own jobs, no duplicates. Re-ran the full
+   import-smoke-test suite and backend test suite after confirming this — identical to step 1's
+   result (382 passed, same 5 pre-existing/environmental failures, 0 regressions). (Note: the
+   unguarded `parse_structured_rca` calls visible here are the already-documented Phase 2 defect
+   — not something to fix in Phase 0.) **Important file-split, verified against the
    live branch**: for individual alerts, both the orchestrator run and the post-success
    remediation-enqueue hook live in the single file `triage_job.py`. For alert groups, these
    are two **separate** files — `group_triage_service.py` only runs the orchestrator (and
