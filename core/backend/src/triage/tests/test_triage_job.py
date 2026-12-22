@@ -37,6 +37,21 @@ class FakeAstream:
         return gen()
 
 
+class FakeAstreamFinalChunkHasNoContent:
+    """Async generator yielding the real analysis first, then a trailing handoff chunk
+    with no plain-text content -- reproducing a real successful triage (confirmed live
+    against a deployed demo) where the orchestrator's last streamed update is a
+    tool-call/handoff message, not its final analysis."""
+
+    def __aiter__(self):
+        async def gen():
+            analysis = AIMessage(content="This is the final root cause analysis summary.")
+            yield ("orchestrator",), {"orchestrator": {"messages": [analysis]}}
+            handoff = AIMessage(content="", tool_calls=[{"name": "transfer_back", "args": {}, "id": "1"}])
+            yield ("orchestrator",), {"orchestrator": {"messages": [handoff]}}
+        return gen()
+
+
 def _build_common_mocks(session):
     """Return the patch objects shared by both enabled/disabled test cases."""
     compiled_orchestrator = MagicMock()
@@ -326,3 +341,44 @@ async def test_run_triage_analysis_commits_remediation_status_before_incident_sy
 
     assert queued_commit_index < enqueue_index
     assert call_order[enqueue_index][1] == Status.QUEUED
+
+
+@pytest.mark.asyncio
+async def test_run_triage_analysis_keeps_last_real_analysis_when_final_chunk_is_a_handoff(monkeypatch):
+    """A successful triage must not end up with root_cause_summary=None just because the
+    orchestrator's last streamed chunk happens to be a content-less handoff/tool-call
+    message -- that silently breaks GET /{id}/root-cause (its response model requires a
+    non-null str), confirmed live against a real deployed instance."""
+    monkeypatch.setenv("POSTGRES_CHECKPOINTER_CONN_STRING", "postgresql://fake")
+
+    alert = MagicMock(id=1, payload={"alert": "data"})
+    triage_record = MagicMock(id=42, thread_id="thread-1", root_cause_summary=None)
+    eval_record = MagicMock()
+
+    session = MagicMock()
+    session.scalar = AsyncMock(side_effect=[alert, triage_record, eval_record])
+    session.execute = AsyncMock(return_value=MagicMock(all=MagicMock(return_value=[])))
+    session.commit = AsyncMock()
+
+    orchestrator = MagicMock()
+    compiled_orchestrator = MagicMock()
+    compiled_orchestrator.astream = MagicMock(return_value=FakeAstreamFinalChunkHasNoContent())
+    orchestrator.compile = MagicMock(return_value=compiled_orchestrator)
+
+    checkpointer_cm = MagicMock()
+    checkpointer_cm.__aenter__ = AsyncMock(return_value=MagicMock(setup=AsyncMock()))
+    checkpointer_cm.__aexit__ = AsyncMock(return_value=False)
+
+    with patch.object(triage_job, "async_db_session", return_value=AsyncSessionCtx(session)), \
+         patch.object(triage_job.OrchestratorWorkflow, "build", new=AsyncMock(return_value=orchestrator)), \
+         patch.object(triage_job, "AsyncPostgresSaver") as mock_saver_cls, \
+         patch.object(triage_job, "is_chaos_system_enabled", new=AsyncMock(return_value=False)), \
+         patch.object(triage_job, "is_remediation_generation_enabled", new=AsyncMock(return_value=False)), \
+         patch.object(triage_job, "is_incident_intelligence_enabled", new=AsyncMock(return_value=False)), \
+         patch.object(triage_job, "enqueue_evaluation_job", return_value="eval-job-1"), \
+         patch.object(triage_job, "get_primary_llm_price", new=AsyncMock(return_value={"input": 0.0, "output": 0.0})):
+        mock_saver_cls.from_conn_string = MagicMock(return_value=checkpointer_cm)
+
+        await triage_job.run_triage_analysis(alert_id=1, triage_id="thread-1")
+
+    assert triage_record.root_cause_summary == "This is the final root cause analysis summary."

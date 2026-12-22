@@ -230,9 +230,14 @@ Return only a JSON object with these fields:
                 for agent_name, value_dict in chunk[1].items():
                     if "messages" in value_dict:
                         messages = value_dict["messages"]
-                        final_analysis_content = capture_ai_analysis(
-                            messages, agent_name
-                        )
+                        # Only overwrite when a real analysis was captured -- see the matching
+                        # fix/comment in triage/triage_job.py's individual-alert path. The final
+                        # streamed chunk is frequently a handoff/tool-call message with no
+                        # plain-text content; unconditionally reassigning here would discard a
+                        # perfectly good analysis captured on an earlier chunk.
+                        captured = capture_ai_analysis(messages, agent_name)
+                        if captured is not None:
+                            final_analysis_content = captured
 
         processing_time_sec = int(time.time() - start_time)
         llm_metrics = llm_metrics_tracker.get_stats()

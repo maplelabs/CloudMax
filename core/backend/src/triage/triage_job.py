@@ -277,7 +277,17 @@ async def run_triage_analysis(alert_id: int, triage_id: str):
                         for agent_name, value_dict in chunk[1].items():
                             if "messages" in value_dict:
                                 messages = value_dict["messages"]
-                                final_analysis_content = capture_ai_analysis(messages, agent_name)
+                                # Only overwrite when a real analysis was captured -- the final
+                                # streamed chunk is frequently a handoff/tool-call message with
+                                # no plain-text content (confirmed live: a successful triage can
+                                # otherwise end with root_cause_summary=None, which then 500s
+                                # GET /{id}/root-cause since its response model requires a str).
+                                # Unconditionally reassigning here would discard a perfectly good
+                                # analysis captured on an earlier chunk just because this chunk's
+                                # own content didn't match capture_ai_analysis's criteria.
+                                captured = capture_ai_analysis(messages, agent_name)
+                                if captured is not None:
+                                    final_analysis_content = captured
 
                 # Code Triage Agent is called ONLY by the orchestrator (no forced calls)
 
