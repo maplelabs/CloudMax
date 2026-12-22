@@ -106,9 +106,42 @@ phase, not just at the end, in case of interruption.
    existed to merge `c3f8a2d71e64` with `d2f6a8b1c4e7`, a branch point that's now obsolete once
    `c3f8a2d71e64` chains directly onto the real tip). **Re-verify `main`'s head hasn't moved again
    before applying this** — it was `b2c3d4e5f6a7` at review time, but `main` moves independently
-   of this plan.
+   of this plan. Confirmed unchanged at execution time (still `b2c3d4e5f6a7`).
+
+   **Correction found while implementing this, not just deleting the file as written above**:
+   `e84c2a91f7d3`'s `upgrade()` is not a no-op merge placeholder — it has three real statements:
+   (a) `ALTER TYPE runbook_source_type ADD VALUE IF NOT EXISTS 'ai_generated'`, (b) drop+recreate
+   `idx_runbooks_embedding_hnsw`, (c) drop+recreate `idx_runbooks_review_queue`. Diffed each
+   against `c3f8a2d71e64`'s own `upgrade()`: (b) and (c) are **byte-for-byte duplicates** of index
+   definitions `c3f8a2d71e64` already creates itself, safe to drop entirely. (a) is **not**
+   duplicated anywhere in `c3f8a2d71e64` — and it is not optional: `d2f6a8b1c4e7` (the revert,
+   now in `c3f8a2d71e64`'s direct ancestry via `b2c3d4e5f6a7`) rebuilt the `runbook_source_type`
+   enum from scratch *without* `'ai_generated'`, while this feature's own
+   `server/apis_v1/runbook_proposals.py:160` persists approved proposals as runbooks with
+   `source_type="ai_generated"`, and `server/models/db/runbook.py`'s SQLAlchemy column
+   definition lists `'ai_generated'` as a valid member. Deleting `e84c2a91f7d3` as the plan
+   originally specified — with no replacement — would have silently left the Postgres enum
+   missing a value the ORM and API code both depend on, surfacing only at runtime the first time
+   anyone approved a runbook proposal. **Fix applied**: moved statement (a) into
+   `c3f8a2d71e64.upgrade()` (with a comment explaining why), then deleted
+   `e84c2a91f7d3_incident_intelligence_merge.py` entirely — nothing is lost.
+   **Verified for real, not just read**: spun up a disposable `pgvector/pgvector:pg17` container
+   (not the shared `sre-postgres` container already in use by running services), ran
+   `alembic upgrade head` from empty through the full chain. Result: single head `c3f8a2d71e64`;
+   `alembic_version` lands on `c3f8a2d71e64`; `SELECT unnest(enum_range(NULL::runbook_source_type))`
+   returns all 5 expected values including `ai_generated`; `idx_runbooks_embedding_hnsw` and
+   `idx_runbooks_review_queue` each exist exactly once (no duplicate-creation errors from folding
+   in the now-redundant statements). Container discarded after the test. (Separately, hit and
+   worked around a pre-existing, unrelated gap: `5fc4b1ca348f_initial_database.py`, the very
+   first migration in the whole chain, creates a `VECTOR` column before any migration runs
+   `CREATE EXTENSION vector` — that statement only exists in `c3f8a2d71e64` today. Not introduced
+   by this change and not fixed here; worked around for this test by creating the extension
+   manually before running `alembic upgrade head`, exactly as real deployments must already be
+   doing out-of-band.)
 4. Run `alembic heads` (must be 1) and `alembic upgrade head` against a scratch DB seeded from
-   `main`. **Gate**: do not proceed to Phase 1 until this is green.
+   `main`. **Gate**: do not proceed to Phase 1 until this is green. **Done as part of step 3's
+   verification above** — folded together since step 3's fix couldn't be verified without
+   actually running this.
 
 ## Phase 1 — Feature flag plumbing
 1. Add `incident_intelligence_enabled` boolean to `app_config` (same migration file as

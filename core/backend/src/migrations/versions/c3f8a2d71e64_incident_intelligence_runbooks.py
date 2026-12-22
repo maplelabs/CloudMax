@@ -12,13 +12,24 @@ from sqlalchemy.dialects import postgresql
 
 
 revision: str = "c3f8a2d71e64"
-down_revision: Union[str, Sequence[str], None] = "ab41cd29e6f0"
+down_revision: Union[str, Sequence[str], None] = "b2c3d4e5f6a7"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
     op.execute("CREATE EXTENSION IF NOT EXISTS vector")
+
+    # Re-add the 'ai_generated' runbook_source_type enum value. It previously
+    # existed (added by ab41cd29e6f0) but was dropped by d2f6a8b1c4e7's revert
+    # of the old draft-runbook-generation feature, which rebuilt the enum from
+    # scratch without it. This feature's own runbook-proposal-approval flow
+    # (server/apis_v1/runbook_proposals.py) persists published runbooks with
+    # source_type="ai_generated", so the value must exist again before that
+    # code path is usable. This statement used to live in the now-deleted
+    # e84c2a91f7d3 merge migration; folded in here now that this migration
+    # chains directly onto main's tip instead of merging with it.
+    op.execute("ALTER TYPE runbook_source_type ADD VALUE IF NOT EXISTS 'ai_generated'")
 
     op.create_table(
         "tracked_services",
