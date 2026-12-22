@@ -588,7 +588,7 @@ else if (isError || !config) {
               onToggle={(enabled) => setConfig((prev: any) => ({ ...prev, remediationGenerationEnabled: enabled }))}
             />
 
-            {/* Incident Intelligence Toggle */}
+            {/* Runbook Intelligence Toggle */}
             <IncidentIntelligenceToggle
               enabled={config.incidentIntelligenceEnabled}
               onToggle={(enabled) => setConfig((prev: any) => ({ ...prev, incidentIntelligenceEnabled: enabled }))}

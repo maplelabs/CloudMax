@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ShieldAlert, Terminal, AlertCircle, Check, X, RefreshCw } from "lucide-react";
+import { ShieldAlert, Terminal, AlertCircle, Check, X, RefreshCw, Link2, FilePlus2, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { Card, CardContent } from "../ui/card";
 import { Button } from "../ui/button";
@@ -7,6 +7,11 @@ import { RemediationStepsResponse } from "../../hooks/useAlertGroupDetails";
 import {
   useApproveGroupRemediationStep, useRejectGroupRemediationStep, useRegenerateGroupRemediationSteps,
 } from "../../hooks/useAlertGroupDetails";
+import {
+  linkRunbookToIncident,
+  useIncidentForAlertGroup,
+  useRequestRunbookProposal,
+} from "../../hooks/useIncidents";
 
 interface GroupRemediationStepsTabProps {
   groupId: string;
@@ -31,6 +36,141 @@ export function GroupRemediationStepsTab({ groupId, remediation }: GroupRemediat
   const approveStep = useApproveGroupRemediationStep(groupId);
   const rejectStep = useRejectGroupRemediationStep(groupId);
   const regenerateSteps = useRegenerateGroupRemediationSteps(groupId);
+
+  const { data: incident } = useIncidentForAlertGroup(groupId);
+  const requestRunbookProposal = useRequestRunbookProposal();
+
+  const runbookIntelligenceSection = incident && (
+    <div className="mt-4 grid gap-4 lg:grid-cols-2">
+      <Card className="box-shadow rounded-lg mr-2">
+        <CardContent className="p-6 space-y-3">
+          <div className="flex items-start justify-between gap-4">
+            <h3 className="text-lg font-semibold">Runbook Intelligence</h3>
+            {incident.rca.confidence_level && (
+              <span className="shrink-0 rounded-full bg-muted px-3 py-1 text-sm font-medium">
+                {incident.rca.confidence_level} confidence
+              </span>
+            )}
+          </div>
+          <p className="text-sm text-muted-foreground">
+            {incident.rca.root_cause_summary || "RCA is not available yet."}
+          </p>
+          {incident.rca.root_cause_summary && (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={requestRunbookProposal.isPending}
+              onClick={async () => {
+                try {
+                  const proposal = await requestRunbookProposal.mutateAsync(incident.id);
+                  toast.success(
+                    `${proposal.proposal_type === "UPDATE" ? "Update" : "New"} runbook proposal sent for review`,
+                  );
+                } catch (proposalError) {
+                  toast.error(
+                    proposalError instanceof Error
+                      ? proposalError.message
+                      : "Failed to request runbook proposal",
+                  );
+                }
+              }}
+            >
+              {requestRunbookProposal.isPending ? (
+                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+              ) : (
+                <FilePlus2 className="mr-2 h-4 w-4" />
+              )}
+              Generate runbook proposal
+            </Button>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card className="box-shadow rounded-lg mr-2">
+        <CardContent className="p-6">
+          <h3 className="text-lg font-semibold">Similar past incidents</h3>
+          {incident.similar_incidents.length === 0 ? (
+            <p className="mt-3 text-sm text-muted-foreground">
+              No similar incidents with successful triage and a valid RCA matched this alert.
+            </p>
+          ) : (
+            <div className="mt-3 space-y-4">
+              {incident.similar_incidents.map((match) => (
+                <article key={match.id} className="border-b pb-3 last:border-0">
+                  <div className="flex justify-between gap-2">
+                    <h4 className="font-medium">{match.title}</h4>
+                    <span className="text-xs text-muted-foreground">
+                      {Math.round(match.similarity_score * 100)}%
+                    </span>
+                  </div>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    {match.service_name}
+                  </p>
+                  {match.root_cause_summary && (
+                    <p className="mt-2 text-sm">{match.root_cause_summary}</p>
+                  )}
+                  {match.resolution_steps.length > 0 && (
+                    <ol className="mt-2 list-decimal pl-5 text-sm">
+                      {match.resolution_steps.map((step, index) => (
+                        <li key={`${match.id}-${index}`}>{step}</li>
+                      ))}
+                    </ol>
+                  )}
+                </article>
+              ))}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card className="box-shadow rounded-lg mr-2 lg:col-span-2">
+        <CardContent className="p-6">
+          <h3 className="text-lg font-semibold">Similar approved runbooks</h3>
+          {incident.similar_runbooks.length === 0 ? (
+            <p className="mt-3 text-sm text-muted-foreground">
+              No approved runbooks matched this incident.
+            </p>
+          ) : (
+            <div className="mt-3 space-y-4">
+              {incident.similar_runbooks.map((runbook) => (
+                <article key={runbook.id} className="border-b pb-3 last:border-0">
+                  <div className="flex items-center justify-between gap-2">
+                    <h4 className="font-medium">{runbook.title}</h4>
+                    <span className="text-xs text-muted-foreground">
+                      {Math.round(runbook.similarity_score * 100)}%
+                    </span>
+                  </div>
+                  <p className="mt-2 line-clamp-3 whitespace-pre-wrap text-sm text-muted-foreground">
+                    {runbook.content}
+                  </p>
+                  <Button
+                    className="mt-2"
+                    size="sm"
+                    variant="outline"
+                    onClick={async () => {
+                      try {
+                        await linkRunbookToIncident(incident.id, runbook.id);
+                        toast.success("Runbook linked to incident");
+                      } catch (linkError) {
+                        toast.error(
+                          linkError instanceof Error
+                            ? linkError.message
+                            : "Failed to link runbook",
+                        );
+                      }
+                    }}
+                  >
+                    <Link2 className="mr-2 h-4 w-4" />
+                    Link runbook
+                  </Button>
+                </article>
+              ))}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+    </div>
+  );
 
   const handleApprove = async (stepIndex: number) => {
     try {
@@ -73,17 +213,20 @@ export function GroupRemediationStepsTab({ groupId, remediation }: GroupRemediat
 
   if (!remediation || !remediation.steps || remediation.steps.length === 0) {
     return (
-      <Card className="box-shadow rounded-lg mr-2">
-        <CardContent className="px-6">
-          <div className="flex flex-col items-center justify-center py-12">
-            <AlertCircle className="h-12 w-12 text-muted-foreground mb-4" />
-            <h3 className="text-lg font-semibold mb-2">No Remediation Steps Available</h3>
-            <p className="text-sm text-muted-foreground">
-              {remediation?.message || "Remediation steps will be generated automatically once group triage completes."}
-            </p>
-          </div>
-        </CardContent>
-      </Card>
+      <div className="pb-6">
+        <Card className="box-shadow rounded-lg mr-2">
+          <CardContent className="px-6">
+            <div className="flex flex-col items-center justify-center py-12">
+              <AlertCircle className="h-12 w-12 text-muted-foreground mb-4" />
+              <h3 className="text-lg font-semibold mb-2">No Remediation Steps Available</h3>
+              <p className="text-sm text-muted-foreground">
+                {remediation?.message || "Remediation steps will be generated automatically once group triage completes."}
+              </p>
+            </div>
+          </CardContent>
+        </Card>
+        {runbookIntelligenceSection}
+      </div>
     );
   }
 
@@ -196,6 +339,7 @@ export function GroupRemediationStepsTab({ groupId, remediation }: GroupRemediat
           </div>
         </CardContent>
       </Card>
+      {runbookIntelligenceSection}
     </div>
   );
 }
