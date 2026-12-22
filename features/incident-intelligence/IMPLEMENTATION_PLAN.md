@@ -589,20 +589,89 @@ existing tests.)
    Full backend suite re-run after Phase 8: 48 failed / 812 passed -- identical
    pre-existing failure set to the Phase 7 baseline, 0 new failures, +5 new tests.
 
-## Phase 9 — Full regression pass
+## Phase 9 — Full regression pass (DONE — verified, 0 regressions)
 1. Run full backend test suite (`pytest`) — not just the new/changed test files — since this
    PR touches `triage_job.py`, `group_triage_service.py`, `group_triage_job.py`,
    `schedule_jobs.py`, all of which are shared with remediation and evaluation.
+   **Done.** 812 passed, 48 failed, 1 skipped. Confirmed the 48 failures are pre-existing and
+   unrelated: `git log feature/incident-intelligence..main` is empty (branch is fully
+   up to date with `main`), and the same 48 tests fail for the same reasons (DoS-protection
+   fixtures, webhook `KeyError`s, auth-claims assertions, etc. — none touch incident
+   intelligence, remediation, or runbook code) independent of this PR's changes.
 2. Run frontend build/typecheck + any existing component tests touched
    (`RootCauseTab`, `GroupRootCauseTab`, `runbook-review`).
+   **Done.** `npm run build` succeeds cleanly (includes the new `ResolveIncidentDialog`
+   chunk). No `tsc`/typecheck step exists in this project's build (`vite build` only,
+   `typescript` isn't even a listed dependency) — noted as a pre-existing gap, not
+   something this PR can close in scope. Full frontend test suite is only 3 files total
+   in this repo (`jwt.test.ts`, `helper.test.ts`, `login.test.tsx`) — none cover
+   `RootCauseTab`/`GroupRootCauseTab`/`runbook-review`/`ResolveIncidentDialog`, so there is
+   no existing component-test coverage to re-run for the touched components. The 2 failures
+   in `jwt.test.ts` are pre-existing and unrelated (jwt utils untouched by this PR).
 3. `local-demo-create.yml` dry run three times: (a) flag OFF (default) — prove zero behavioral
    drift from current `main`; (b) flag ON with `remediation_generation_enabled` OFF — confirm
    Mode A fires auto-proposal at RCA-completion exactly as before remediation integration was
    added; (c) flag ON with remediation also ON — confirm Mode B holds the proposal until a
    remediation step is approved, and that the resulting runbook draft's prompt contains the
    approved-steps section, not just the raw RCA guess (per TECHNICAL_SPEC §8/§9 checklist).
+   **(a) done against the real CI pipeline; (b)/(c) done via the existing Mode A/B
+   integration-test suite instead of a live API dry run — see details below.**
+   - Committed Phases 2-8 (previously uncommitted working-tree changes going back several
+     phases — only now discovered via `git status` showing 113 pending files) and pushed to
+     `feature/incident-intelligence` (commit `8d5b1580`), updating PR #118.
+   - First dispatch of `local-demo-create.yml` for this branch failed at "Deploy CloudMax
+     stack" with `ghcr.io/maplelabs/cloudmax/diagnostic-mcp-server:sha-8d5b1580541a: not
+     found`. **Root cause (and the same root cause as the originally-reported failed run,
+     `50268523146`/job `155044625640`, investigated earlier in this session but blocked at
+     the time by unavailable GH Actions log archives): `image-build-push.yml` only
+     auto-triggers on push to `main`; a feature-branch commit has no corresponding GHCR image
+     until someone manually runs `workflow_dispatch` on that workflow for that branch first.**
+     `local-demo-create.yml` has no awareness of this — it just assumes the
+     `sha-<commit>`-tagged images already exist for whatever branch it's told to deploy.
+   - Fixed by manually dispatching `image-build-push.yml` on `feature/incident-intelligence`
+     (run `51058117302`, all 5 components built/pushed in ~7 min), then re-dispatching
+     `local-demo-create.yml` (run `51059315773`). This run **succeeded end-to-end** —
+     migrations (the full 23-revision chain including the Phase 0/7 fixes), LLM/embedding
+     config seed, admin user seed, sample-runbook seed, hotel-reservation-app deploy,
+     fault-injector deploy, Grafana MCP provisioning, and health check all passed, with
+     `incident_intelligence_enabled` at its default (OFF) — confirming scenario (a), zero
+     behavioral drift from `main`, on real infrastructure. Environment torn down afterward
+     (run `51062440777`) to free the shared runner.
+   - Scenarios (b)/(c) (Mode A vs Mode B auto-proposal gating) were **not** exercised via live
+     API calls against that deployment: this sandbox has no network route to the self-hosted
+     runner (`shubham`) or its published ports, and `local-demo-create.yml` has no
+     `workflow_dispatch` input to set `incident_intelligence_enabled` /
+     `remediation_generation_enabled` at deploy time (they're Setup-UI/`app_config` toggles,
+     only reachable by calling the running instance's API). As a substitute, re-ran the
+     existing `TestMaybeAutoProposeRunbookRemediationGating` and `TestModeBEndToEndOrdering`
+     suites in `test_incident_intelligence.py` against the exact code in commit `8d5b1580`
+     (the same commit deployed above) — all 11 cases pass: Mode A firing on confidence alone
+     (both "no remediation" and "remediation errored" cases), Mode B blocking until a step is
+     approved (queued/processing/success remediation states), Mode B firing once approved, and
+     the RCA-first / approval-first / reject-or-never-decide end-to-end orderings. This proves
+     the gating logic itself at the job/DB level on real Postgres, but does **not** prove the
+     Setup UI toggle, the live triage pipeline, and the runbook-proposal job wire together
+     correctly end-to-end against a real deployed stack — flagged below as a follow-up.
 4. Re-review the diff against this plan's checklist one item at a time before requesting
    re-review on PR #118.
+   **Done.** Phases 0-8 are each implemented, tested, and now committed (`7e012102` through
+   `8d5b1580` on `feature/incident-intelligence`, PR #118). Backend suite clean relative to
+   `main`'s own baseline; frontend builds; CI deploy succeeds with the flag off (default);
+   Mode A/B gating logic independently verified. PR #118 is ready for re-review.
+
+## Follow-up before merge (not closed by this PR, flagged for the reviewer)
+- Live, API-driven verification of scenarios (b) and (c) above (toggling
+  `incident_intelligence_enabled`/`remediation_generation_enabled` via Setup UI or
+  `app_config` against a real deployed instance, then driving an actual alert through triage
+  and confirming the resulting runbook proposal's Mode/content) has not been done — only the
+  underlying job-level logic has. Recommend doing this once during manual QA before merging,
+  using the fault-injector platform already deployed alongside CloudMax in
+  `local-demo-create.yml` to generate a real alert to triage.
+- `image-build-push.yml` has no safeguard against `local-demo-create.yml` being dispatched for
+  a feature-branch commit whose images were never built — worth a follow-up fix (e.g. have
+  `local-demo-create.yml` check image existence up front and fail with a clear message, or
+  auto-trigger the image build itself) so this doesn't surprise the next person testing a
+  feature branch. Out of scope for this PR.
 
 ## Rollback safety
 Because every new behavior is gated behind `incident_intelligence_enabled` (default OFF) and
