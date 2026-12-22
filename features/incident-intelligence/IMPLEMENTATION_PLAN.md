@@ -1,0 +1,333 @@
+# Incident Intelligence — Implementation Plan
+
+Target: amend PR #118 (`feature/incident-intelligence`) in place. Each phase ends in a
+pushable, independently-reviewable commit; the branch must build and pass tests after every
+phase, not just at the end, in case of interruption.
+
+## Phase 0 — Rebase & migration fix (blocking, do first)
+0. **(New, most urgent item in this entire plan — found via an actual Python import, not code
+   reading, and confirmed with the full dependency set installed)**: the branch as it stands
+   today **cannot even be imported**, let alone run. `core/backend/src/server/models/db/__init__.py`
+   re-exports 12 model classes (`AlertDBModel`, `TriageDBModel`, etc.) but was never updated to
+   also re-export the 8 classes PR #118 added in `models/db/incident_intelligence.py`
+   (`Incident`, `IncidentAlert`, `IncidentTimelineEvent`, `RunbookProposal`, `RunbookVersion`,
+   `RunbookUsageEvent`, `ServiceDeployment`, `TrackedService`). At least five live files import
+   the aliased `...DBModel` names directly from the package (`from src.server.models.db import
+   IncidentAlertDBModel, ...`): `server/apis_v1/incidents.py`, `server/apis_v1/runbook_proposals.py`,
+   `server/services/incident_intelligence.py`, `server/services/runbook_generation.py`, and
+   (critically) `src/triage/triage_job.py` imports from `server/services/incident_intelligence.py`.
+   **Verified end-to-end**: `import src.triage.triage_job` raises
+   `ImportError: cannot import name 'IncidentAlertDBModel' from 'src.server.models.db'` today,
+   with the real dependency set installed — meaning **the core, pre-existing alert-triage
+   pipeline itself cannot be imported on this branch**, not just the new feature code. This must
+   be fixed before anything else in this plan, including the rebase below (a rebase won't fix a
+   missing re-export; do this first so Phase 0's own rebase can be tested against a branch that
+   actually imports). Fix: add to `models/db/__init__.py`:
+   ```python
+   from .incident_intelligence import (
+       Incident as IncidentDBModel,
+       IncidentAlert as IncidentAlertDBModel,
+       IncidentTimelineEvent as IncidentTimelineEventDBModel,
+       RunbookProposal as RunbookProposalDBModel,
+       RunbookVersion as RunbookVersionDBModel,
+       RunbookUsageEvent as RunbookUsageEventDBModel,
+       ServiceDeployment as ServiceDeploymentDBModel,
+       TrackedService as TrackedServiceDBModel,
+   )
+   ```
+   and add all eight new names to `__all__`. (`IncidentOutboxEvent` is deliberately omitted —
+   it's the dead schema removed in Phase 7, never imported via the package pattern today.)
+   **Add a permanent regression test** asserting `import src.triage.triage_job` and
+   `import src.server.apis_v1.incidents` both succeed — a plain import smoke test, not a
+   logic test, since this exact class of bug (a model class defined but never re-exported) is
+   invisible to `grep`-based review and to any test that mocks the DB layer instead of really
+   importing it.
+1. **Correction, found while actually running this step**: the plan said `git rebase origin/main`.
+   Don't do that. `feature/incident-intelligence`'s last sync with `main` (commit `ebd02869`) was
+   a **merge**, not a rebase, and the branch contains that merge commit in its own history. A
+   literal `git rebase origin/main` replays every original commit individually, including
+   commits from *before* that merge (e.g. `1c3325dc`) — which re-surfaces conflicts the merge
+   commit already resolved (verified directly: rebasing produced a `modify/delete` conflict on
+   `server/services/runbook_generation.py`, because `main` deleted an unrelated, differently-
+   shaped file of the same name via PR #120's revert of the old #101/#105 draft-runbook feature
+   — a conflict already correctly resolved once, in commit `c9835210` inside `ebd02869`).
+   Re-resolving it via rebase risks a different, wrong answer, and rebasing an open,
+   already-reviewed PR requires a disruptive force-push — directly contradicting the "amend PR
+   #118 in place, preserve review history" decision. **Use `git fetch origin main && git merge
+   origin/main` instead** (matching the branch's established sync pattern). Verified: this merge
+   applied with **zero conflicts** (main's new commits since the last sync are demo-pipeline/
+   Terraform/workflow-only — `.github/workflows/*`, `infra/terraform/demo-env/*` — none touch
+   backend code), confirmed via a full import-smoke-test and backend-suite rerun afterward with
+   identical results to pre-merge (382 passed, same 5 pre-existing/environmental failures, 0
+   new regressions) and `alembic heads` still showing exactly the same two heads documented in
+   step 3 below.
+   **Context worth recording (not a blocker, informs intent)**: PR #120's revert removed a
+   simpler, structurally different mechanism (just a `runbooks.is_draft` boolean + an
+   `ai_generated` enum value, migration `ab41cd29e6f0`) that implemented GitHub issues #88/#89/#90
+   ("Auto-Create Runbooks from Root Cause Analysis" / "Smart Duplicate Check" / "Runbook Approval
+   Workflow Screen") — all three issues are still **open** on `main`. This PR's `runbook_proposals`
+   /`runbook_versions` approach is a from-scratch, more elaborate redo of the same requirement,
+   not a reintroduction of the reverted code; merging it is the natural way to finally close
+   #88/#89/#90.
+2. Resolve conflicts in `triage_job.py`, `group_triage_service.py`,
+   `server/async_workers/group_triage_job.py`, `schedule_jobs.py` — these now also contain
+   remediation's hooks (`main` moved since #118 branched); keep both hook sets, sequenced as
+   triage → incident-intelligence → remediation. **Important file-split, verified against the
+   live branch**: for individual alerts, both the orchestrator run and the post-success
+   remediation-enqueue hook live in the single file `triage_job.py`. For alert groups, these
+   are two **separate** files — `group_triage_service.py` only runs the orchestrator (and
+   contains PR #118's inline `ensure_incident_for_group` call, Phase 2 step 4's deletion
+   target); the post-success remediation-enqueue hook (`remediation_status = Status.QUEUED`,
+   `enqueue_group_remediation_job`) lives in `server/async_workers/group_triage_job.py:274-285`,
+   a different file entirely. Every later phase step below that says "post-success-commit" for
+   the group case means `group_triage_job.py`, not `group_triage_service.py` — see the
+   correction in Phase 2 step 2.
+3. Rebase `c3f8a2d71e64`'s `down_revision` onto the current `main` head; delete
+   `e84c2a91f7d3_incident_intelligence_merge.py`. **Verified directly against the live branch**
+   (`git fetch origin feature/incident-intelligence`, now at `ebd02869`, which already contains
+   a merge of `main`/#119): running real `alembic heads` today shows exactly **two** heads —
+   `b2c3d4e5f6a7` (remediation's tip) and `e84c2a91f7d3` (the stale incident-intelligence merge
+   head, still rooted on the pre-remediation `ab41cd29e6f0` chain via `c3f8a2d71e64`). So
+   concretely: change `c3f8a2d71e64`'s `down_revision` from `"ab41cd29e6f0"` to
+   `"b2c3d4e5f6a7"`, then delete `e84c2a91f7d3_incident_intelligence_merge.py` entirely (it only
+   existed to merge `c3f8a2d71e64` with `d2f6a8b1c4e7`, a branch point that's now obsolete once
+   `c3f8a2d71e64` chains directly onto the real tip). **Re-verify `main`'s head hasn't moved again
+   before applying this** — it was `b2c3d4e5f6a7` at review time, but `main` moves independently
+   of this plan.
+4. Run `alembic heads` (must be 1) and `alembic upgrade head` against a scratch DB seeded from
+   `main`. **Gate**: do not proceed to Phase 1 until this is green.
+
+## Phase 1 — Feature flag plumbing
+1. Add `incident_intelligence_enabled` boolean to `app_config` (same migration file as
+   Phase 0's rebase, don't add a second one).
+2. `is_incident_intelligence_enabled()` in `utilities/config.py`, fail-closed, mirroring
+   `is_remediation_generation_enabled()`.
+3. `IncidentIntelligenceToggle.tsx` + `setup/utils.ts` + `types/config.ts` wiring.
+4. Test: toggle round-trips through GET/PUT config API; defaults to `false` on a fresh DB.
+
+## Phase 2 — Decouple from triage critical path
+1. Make the orchestrator's `<final_response_format>` (strict JSON) conditional on the flag in
+   `prompts.py` — when off, restore the pre-#118 free-text template byte-for-byte (diff
+   against `main`'s current `prompts.py` to confirm exact restoration).
+2. **File split, corrected (verified against the live branch — see Phase 0 step 2's note)**:
+   - `triage_job.py` (individual alerts) and `group_triage_service.py` (alert groups, where the
+     orchestrator itself runs and PR #118's current inline `ensure_incident_for_alert/group`
+     calls live): replace those inline calls with a pre-orchestrator, best-effort,
+     try/except-wrapped `get_similarity_context_for_prompt` call (empty string on any failure),
+     only called when flag is on.
+   - `triage_job.py` (individual alerts, post-success-commit section, unchanged location) **and
+     `server/async_workers/group_triage_job.py` (alert groups — NOT `group_triage_service.py`,
+     which has no post-success/remediation hook at all; the group remediation enqueue actually
+     lives at `group_triage_job.py:274-285`)**:
+     - **before enqueuing either new job**: commit `remediation_status = Status.QUEUED if
+       await is_remediation_generation_enabled() else None` (on `triage_record` for alerts, on
+       `group` for groups, matching each file's existing field) as its own write (see spec
+       §1.2 — correction found reviewing Phase 4: today this field is only set *after* calling
+       `enqueue_remediation_job()`/`enqueue_group_remediation_job()`, so an incident-sync job
+       enqueued earlier could read it while still unset and wrongly conclude remediation isn't
+       enabled, permanently defeating Phase 4's Mode B).
+     - then `enqueue_incident_sync_job(triage_id)` / `enqueue_group_incident_sync_job(group_id)`,
+       only when flag is on, positioned before the existing remediation enqueue call (relative
+       order no longer matters for correctness once the status pre-commit above lands first).
+3. New package `core/backend/src/triage_incident_intelligence/` (mirrors
+   `triage_remediation/`): `incident_sync_job.py`, `group_incident_sync_job.py`,
+   `__init__.py`, `tests/`.
+4. Move `parse_structured_rca` call + its try/except entirely into these new job files;
+   delete the unguarded call from `triage_job.py` (alerts) and
+   **`group_triage_service.py`'s `triage_alert_group()`** (groups — confirmed via live code:
+   `parse_structured_rca` is called at `group_triage_service.py:277`, unguarded, *inside* the
+   orchestrator function itself, not in `group_triage_job.py`).
+5. **Severity finding (verified against the live code, worse for groups than previously
+   documented)**: today, an unguarded `parse_structured_rca` failure for an alert leaves that
+   one triage as `ERROR` (`triage_job.py`'s outer try/except). For a **group**, the same failure
+   is far more expensive: it raises out of `triage_alert_group()` into `group_triage_job.py`'s
+   `except Exception` handler (lines ~159–193), which resets `group.triage_status = "pending"`
+   and retries the **entire orchestrator run from scratch** up to `MAX_TRIAGE_RETRIES = 3` times
+   (each a full 10–30+ minute LangGraph execution) before marking the group — and every alert
+   in it — permanently `"failed"`. A single, deterministic LLM formatting quirk for one alert
+   pattern could currently burn 3x the LLM cost/time and still end in total group-triage failure.
+   This is additional, concrete motivation for Phase 2 (not a new fix — moving
+   `parse_structured_rca` into the async incident-sync job, per step 4, already eliminates this
+   for both paths) but it means the group case needs its own explicit regression test, not just
+   an alert-level one.
+6. Test: triage with flag ON + malformed LLM JSON → triage `SUCCESS`,
+   `incident_intelligence_status = ERROR`. Triage with flag OFF → behaves exactly like
+   today's `main` (no incidents row, no embedding call — assert via mock call counts).
+7. **Group-specific test (closes the gap found in step 5)**: group triage with flag ON +
+   malformed LLM JSON → `group.triage_status` reaches `"completed"` on the **first** attempt
+   (`group.retry_count` stays `0`), `triage_alert_group()` itself no longer raises on bad JSON,
+   and `incident_intelligence_status` (group-equivalent field) is `ERROR` — i.e. explicitly
+   assert the old retry-storm path is unreachable, not just that the alert-level case works.
+8. Test (the commit-ordering fix, see step 2): after the post-success-commit section runs with
+   `remediation_generation_enabled=true`, assert `triage_record.remediation_status` is already
+   `QUEUED` (committed) at the point `enqueue_incident_sync_job` is called — i.e. assert the
+   mock/spy call order has the status write's commit strictly before the incident-sync enqueue
+   call, not just that both eventually happen. Repeat the same assertion for the group path
+   (`group.remediation_status` vs `enqueue_group_incident_sync_job`, in `group_triage_job.py`).
+
+## Phase 3 — Auto-proposal on High confidence (Requirement 1)
+0. **(Verification step, not a deletion — re-checked against the live branch tip, see
+   `RUNBOOK_GENERATION_WORKFLOW.md`)**: the dead second draft-generation path this step
+   originally targeted (`create_runbook_draft`, `has_clear_root_cause`, `find_similar_runbooks`,
+   `compute_runbook_similarity`, `extract_search_keywords`, `serialize_suggested_match_refs`)
+   no longer exists anywhere in `runbook_generation.py` or `test_runbooks.py` on the current
+   branch — already removed upstream. `grep` for all six symbol names across
+   `core/backend/src` before starting step 1 below, purely to confirm the Phase 0 rebase didn't
+   reintroduce them; if the grep is clean (expected), there is nothing to delete and no test run
+   is needed for this step specifically.
+1. **Re-verify, don't blindly "fix" — the guard is already relaxed on the live branch** (spec
+   §3.0): `create_runbook_proposal_from_incident()`'s `status == "resolved" and rca_verified`
+   requirement existed at `1c3325dc` but was already (apparently accidentally) dropped by a
+   later merge-conflict resolution (`c9835210`) — the live guard today is just `not
+   incident.root_cause_summary`. No code change needed here; add a regression test instead
+   asserting the guard stays this shape (root_cause_summary present, no status/rca_verified
+   check), since nothing currently prevents a future rebase from silently reintroducing the
+   old, stricter check the way the opposite accident already happened once (see spec §3.0 for
+   why the old guard would have been fatal to the auto-trigger — `ValueError` on every call,
+   since resolution hasn't happened yet at RCA-completion time).
+2. `maybe_auto_propose_runbook()` in `incident_intelligence.py`, called from the end of
+   `incident_sync_job.py` / `group_incident_sync_job.py` — i.e. immediately after RCA parsing,
+   with no dependency on resolution — builds only on the live, already-correctly-relaxed
+   `create_runbook_proposal_from_incident` path left after step 0. **At this point in the plan,
+   implement this call unconditionally (ignore remediation entirely) — Phase 4 below restricts
+   it to Mode A (spec §9.2) once the remediation-aware branch exists, so this phase stays
+   independently testable first.**
+3. `triage_incident_intelligence/runbook_proposal_job.py` (new file — **correction**: despite
+   sharing a basename with PR #118's unrelated `async_workers/runbook_proposal_job.py` outbox
+   shim, these are different packages/modules and don't actually collide at the Python import
+   level; no ordering dependency on Phase 7's deletion of that file is required, this was an
+   overstated constraint in an earlier draft of this plan).
+4. Test: High confidence → proposal enqueued & created **immediately, before any resolution**;
+   Medium/Low → not auto-created, manual endpoint still works unchanged on any incident
+   regardless of status; duplicate-prevention race test (two triggers for the same incident →
+   one proposal); regression test confirming the manual button still works on resolved
+   incidents too (widened, not narrowed).
+
+## Phase 4 — Remediation integration (spec §9; content + gating)
+Builds directly on Phase 3; must land before Phase 5 since it changes Phase 3's trigger
+condition. **Depends on Phase 2 step 2's `remediation_status` pre-commit fix** — without it,
+Mode B below would almost never actually trigger in practice (see spec §1.2/§9.3 for why).
+See `TECHNICAL_SPEC.md` §9 for the full rationale — in short: today, approving or
+rejecting a remediation step has **zero effect** on runbook content, and the runbook prompt
+mislabels the orchestrator's own unreviewed RCA guess as "verified."
+1. `get_approved_remediation_steps(session, incident)` in `incident_intelligence.py`: resolve
+   the linked triage/group via `IncidentAlertDBModel`, derive `(subject_type, subject_id)`,
+   query `RemediationStepApproval` rows with `status == APPROVED`, resolve each approved
+   `step_index` to its current text in the subject's `remediation_steps` JSON.
+2. Extend `create_runbook_proposal_from_incident()`'s prompt with the two separately labeled
+   sections from spec §9.1 (AI-suggested vs human-approved) — never merged, never silently
+   dropped when one side is empty.
+3. Extend `maybe_auto_propose_runbook()` to read `triage_record.remediation_status` **fresh on
+   every call** (never cached/passed in) and branch: `status in (None, ERROR)` → Mode A, keep
+   Phase 3's behavior unchanged (confidence High alone is sufficient). `status in (QUEUED,
+   PROCESSING, SUCCESS)` → Mode B, additionally require `get_approved_remediation_steps(...)`
+   to be non-empty. **`ERROR` is deliberately Mode A, not Mode B** — if the Remedy Agent itself
+   failed, there's no plan to ever approve, so waiting for an approval that can never come
+   would permanently block auto-proposal; that's strictly worse than Mode A's confidence-only
+   gate.
+4. Call `maybe_auto_propose_runbook()` from **both** of two places, not just one — this closes
+   an ordering race the original draft of this phase missed: a step could be approved *before*
+   RCA parsing finishes, in which case an approval-endpoint-only trigger would read
+   `confidence_level` as not-yet-set and never retry.
+   - The incident-sync job (Phase 3 step 2's call site, unchanged) — covers approval-before-RCA
+     (also still the only call site for Mode A).
+   - `approve_remediation_step` for both `apis_v1/alerts.py` and `apis_v1/alert_groups.py`,
+     immediately after an `APPROVED` decision commits — covers RCA-before-approval (the common
+     case). Both call sites share the same idempotency guard (§3.1's "no pending proposal
+     exists" check), so calling from both whenever both conditions happen to become true at once
+     is safe.
+   - **Required (regression risk found checking the real endpoint code)**: both
+     `approve_alert_remediation_step` and `approve_alert_group_remediation_step` already wrap
+     their entire body in a generic `except Exception: raise HTTPException(500, ...)`. The new
+     `maybe_auto_propose_runbook()` call must be its own, separately try/excepted statement
+     (log-and-swallow, never re-raise) placed after the approval decision's own commit —
+     otherwise a failure in the new, unrelated code path would turn an already-successful
+     approval into a misleading 500 response. It must also skip straight past the DB lookup
+     when `incident_intelligence_enabled` is off or no `incidents` row exists for the subject
+     yet — both are normal, expected states on every deployment with the flag off, not errors
+     to log loudly about on every single remediation approval.
+5. Test: (a) Mode A unaffected — unit test from Phase 3 step 4 still passes unchanged, including
+   when `remediation_status == ERROR`; (b) Mode B, RCA-first — RCA completes High-confidence,
+   then approving a step triggers exactly one proposal; (c) Mode B, approval-first — a step is
+   approved before RCA finishes (remediation_status QUEUED/PROCESSING at approval time), then
+   RCA completion itself triggers the proposal via the incident-sync job's call; (d) rejecting
+   steps or never approving triggers none, regardless of order; (e) prompt-content test
+   asserting both labeled sections appear with correct content, including the "None have been
+   approved yet" fallback text when no approvals exist (manual trigger path, Medium/Low
+   confidence, or Mode B before any approval); (f) **regression test**: force
+   `maybe_auto_propose_runbook()` to raise when called from `approve_alert_remediation_step` /
+   `approve_alert_group_remediation_step` — assert the endpoint still returns its normal 200
+   `RemediationStepApprovalResponse` (not a 500) and the approval row is still committed.
+
+## Phase 5 — `_similar_incidents` fix + resolve UI (prerequisite for each other)
+Note: since Phase 3, resolution is purely about RCA-context trustworthiness (§3.0) — it has no
+bearing on runbook proposals anymore. Phase 5 is scoped only to the "similar past incidents"
+RAG-context feature.
+1. Add `status == "resolved"` filter to `_similar_incidents`; update/fix the existing unit
+   test's assertion (it currently asserts the opposite).
+2. Add `EXPLAIN`-based test confirming `idx_incidents_embedding_hnsw` is used post-fix.
+3. Wire `useResolveIncident` into `RootCauseTab.tsx` and `GroupRootCauseTab.tsx` with a
+   confirm dialog; disable when already resolved. Dialog copy must say resolution feeds future
+   RCA context quality — not imply it's needed for runbook generation (it already happened in
+   Phase 3, independent of this).
+4. Test: resolving an incident makes it (and only it, among resolved ones) eligible as a
+   similar-incident match on a subsequent alert in the same service, in an integration test
+   seeding two incidents (one resolved, one not) with near-identical embeddings.
+
+## Phase 6 — Usage tracking fix (Requirement 4)
+(No file deletion needed in this phase — `async_workers/runbook_proposal_job.py` is handled in
+Phase 7, unrelated to Phase 3's new, differently-packaged file of the same basename.)
+1. Hook `record_runbook_usage(event_type="investigation", ...)` into
+   `search_in_knowledge_base_async` per spec §5, own session, own try/except, never raises.
+2. Extend the `runbook_usage_events.event_type` check constraint to include
+   `'investigation'` if not already inclusive.
+3. Test: RAG tool call with a forced `record_runbook_usage` DB failure still returns its
+   normal answer; successful call increments `usage_count`/`last_used_at` for each selected
+   runbook only (not all retrieved candidates).
+
+## Phase 7 — Dead schema removal
+(The dead *code* path, `create_runbook_draft` & friends, is removed earlier in Phase 3 step 0
+since it shares a file with Phase 3's live work — this phase only handles schema/infra. No
+ordering dependency on Phase 3 for step 2 below — see the correction in Phase 3 step 3.)
+1. Remove `incident_outbox_events` table/model/migration block entirely.
+2. Delete `core/backend/src/server/async_workers/runbook_proposal_job.py` (retired outbox
+   compatibility shim, unused, in a different package from Phase 3's new job file of the same
+   basename — can be done in any order relative to Phase 3).
+3. Remove the `enqueue_pending_incident_outbox_events` references in
+   `schedule_incident_intelligence_jobs()`.
+4. Re-run `alembic heads`/`alembic upgrade head` gate (schema shape changed again).
+
+## Phase 8 — Race-condition hardening
+1. `append_runbook_version`: retry-on-`IntegrityError` (1 retry, re-fetch max).
+2. `create_runbook_review_proposal`: `INSERT ... ON CONFLICT DO NOTHING RETURNING id`,
+   `None` = already queued.
+3. Concurrency tests for both (two simultaneous calls → one surviving row, no 500).
+
+## Phase 9 — Full regression pass
+1. Run full backend test suite (`pytest`) — not just the new/changed test files — since this
+   PR touches `triage_job.py`, `group_triage_service.py`, `group_triage_job.py`,
+   `schedule_jobs.py`, all of which are shared with remediation and evaluation.
+2. Run frontend build/typecheck + any existing component tests touched
+   (`RootCauseTab`, `GroupRootCauseTab`, `runbook-review`).
+3. `local-demo-create.yml` dry run three times: (a) flag OFF (default) — prove zero behavioral
+   drift from current `main`; (b) flag ON with `remediation_generation_enabled` OFF — confirm
+   Mode A fires auto-proposal at RCA-completion exactly as before remediation integration was
+   added; (c) flag ON with remediation also ON — confirm Mode B holds the proposal until a
+   remediation step is approved, and that the resulting runbook draft's prompt contains the
+   approved-steps section, not just the raw RCA guess (per TECHNICAL_SPEC §8/§9 checklist).
+4. Re-review the diff against this plan's checklist one item at a time before requesting
+   re-review on PR #118.
+
+## Rollback safety
+Because every new behavior is gated behind `incident_intelligence_enabled` (default OFF) and
+every new job is additive/separate from existing ones, merging this PR is safe even if a bug
+is later found in the new code path: disabling the flag in Setup (or via `app_config`
+directly) immediately reverts all triage/group-triage/RAG behavior to current `main`'s, with
+no migration rollback required. Only a genuine migration-chain problem (Phase 0/7) would need
+a real rollback, which is why those are front-loaded and gated hardest.
+
+## Open follow-ups (explicitly out of scope for this PR, noted for later)
+- Surfacing "used in N investigations" in the runbook/incident UI (deferred per stakeholder
+  decision — silent signal only for now).
+- Any change to `_similar_runbooks` or the 80%-duplicate-detection threshold — unaffected by
+  this plan, already correct per review.
