@@ -320,3 +320,63 @@ class TestTriageAlertGroup:
             result = await triage_alert_group(session, group_id=1, thread_id="t1")
 
         assert result["root_cause_summary"] == "Analysis completed"
+
+    async def test_root_cause_summary_survives_a_trailing_contentless_chunk(self):
+        """A successful group triage must not end up with root_cause_summary falling back
+        to "Analysis completed" just because the orchestrator's *last* streamed chunk
+        happens to be a content-less handoff/tool-call message -- confirmed live against a
+        real deployed instance, where this silently broke GET /{id}/root-cause for
+        individual alerts (same `capture_ai_analysis` usage pattern as this file's)."""
+        from datetime import datetime, timezone
+        from langchain_core.messages import AIMessage
+
+        session = AsyncMock()
+        group = _make_group()
+        group_result = MagicMock()
+        group_result.scalar_one_or_none.return_value = group
+
+        alert1 = _make_alert(1, datetime(2026, 1, 1, tzinfo=timezone.utc))
+        alerts_result = MagicMock()
+        alerts_result.scalars.return_value.all.return_value = [alert1]
+
+        session.execute = AsyncMock(side_effect=[group_result, alerts_result])
+
+        mock_orchestrator = MagicMock()
+        mock_compiled = MagicMock()
+        mock_orchestrator.compile.return_value = mock_compiled
+
+        async def fake_astream(*args, **kwargs):
+            yield (
+                ("orchestrator",),
+                {"orchestrator": {"messages": [AIMessage(content="The root cause is a database outage incident.")]}},
+            )
+            yield (
+                ("orchestrator",),
+                {"orchestrator": {"messages": [AIMessage(content="", tool_calls=[{"name": "transfer_back", "args": {}, "id": "1"}])]}},
+            )
+
+        mock_compiled.astream = fake_astream
+
+        mock_checkpointer = AsyncMock()
+        mock_checkpointer.setup = AsyncMock()
+
+        mock_checkpointer_cm = MagicMock()
+        mock_checkpointer_cm.__aenter__ = AsyncMock(return_value=mock_checkpointer)
+        mock_checkpointer_cm.__aexit__ = AsyncMock(return_value=False)
+
+        with patch(
+            "src.alert_grouping.services.group_triage_service.OrchestratorWorkflow.build",
+            new=AsyncMock(return_value=mock_orchestrator),
+        ), patch(
+            "src.alert_grouping.services.group_triage_service.AsyncPostgresSaver.from_conn_string",
+            return_value=mock_checkpointer_cm,
+        ), patch(
+            "src.alert_grouping.services.group_triage_service.get_primary_llm_price",
+            new=AsyncMock(return_value={"input": 0.0, "output": 0.0}),
+        ), patch(
+            "src.alert_grouping.services.group_triage_service.is_incident_intelligence_enabled",
+            new=AsyncMock(return_value=False),
+        ):
+            result = await triage_alert_group(session, group_id=1, thread_id="t1")
+
+        assert result["root_cause_summary"] == "The root cause is a database outage incident."
