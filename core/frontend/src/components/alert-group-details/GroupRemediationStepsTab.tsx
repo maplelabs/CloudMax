@@ -44,14 +44,7 @@ export function GroupRemediationStepsTab({ groupId, remediation }: GroupRemediat
     <div className="mt-4 grid gap-4 lg:grid-cols-2">
       <Card className="box-shadow rounded-lg mr-2">
         <CardContent className="p-6 space-y-3">
-          <div className="flex items-start justify-between gap-4">
-            <h3 className="text-lg font-semibold">Runbook Intelligence</h3>
-            {incident.rca.confidence_level && (
-              <span className="shrink-0 rounded-full bg-muted px-3 py-1 text-sm font-medium">
-                {incident.rca.confidence_level} confidence
-              </span>
-            )}
-          </div>
+          <h3 className="text-lg font-semibold">Runbook Intelligence</h3>
           <p className="text-sm text-muted-foreground">
             {incident.rca.root_cause_summary || "RCA is not available yet."}
           </p>

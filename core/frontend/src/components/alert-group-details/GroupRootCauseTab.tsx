@@ -53,18 +53,11 @@ export function GroupRootCauseTab({ groupId, rootCause }: GroupRootCauseTabProps
         <>
           <Card className="box-shadow rounded-lg mr-2 mb-4">
             <CardContent className="space-y-4 p-6">
-              <div className="flex items-start justify-between gap-4">
-                <div>
-                  <h3 className="text-lg font-semibold">Root Cause Analysis</h3>
-                  <p className="mt-2 text-sm text-muted-foreground">
-                    {incident.rca.root_cause_summary || "RCA is not available yet."}
-                  </p>
-                </div>
-                {incident.rca.confidence_level && (
-                  <span className="shrink-0 rounded-full bg-muted px-3 py-1 text-sm font-medium">
-                    {incident.rca.confidence_level} confidence
-                  </span>
-                )}
+              <div>
+                <h3 className="text-lg font-semibold">Root Cause Analysis</h3>
+                <p className="mt-2 text-sm text-muted-foreground">
+                  {incident.rca.root_cause_summary || "RCA is not available yet."}
+                </p>
               </div>
 
               {incident.rca.confidence_reasoning && (
