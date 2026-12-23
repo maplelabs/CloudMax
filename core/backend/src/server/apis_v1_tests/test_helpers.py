@@ -5,12 +5,20 @@ Covers format_root_cause_analysis_content() (individual alerts) and
 format_group_root_cause_analysis_content() (alert groups) with both legacy
 markdown and structured-JSON (incident-intelligence) stored RCA content, to
 guard against the structured JSON ever being rendered to users as a raw blob.
+
+Also covers get_formatted_triage_analysis_messages() (Triage Journey tab),
+which reads the same orchestrator output from the LangGraph checkpoint
+conversation history, independently of the Root Cause tab's stored
+root_cause_summary field.
 """
+import pytest
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 from src.server.apis_v1.helpers import (
     format_group_root_cause_analysis_content,
     format_root_cause_analysis_content,
+    get_formatted_triage_analysis_messages,
 )
 from src.server.models.api.enums import Status
 
@@ -74,3 +82,60 @@ def test_format_group_root_cause_analysis_content_handles_missing_summary():
     content = format_group_root_cause_analysis_content(group)
 
     assert "No root cause summary available" in content
+
+
+@pytest.mark.asyncio
+async def test_get_formatted_triage_analysis_messages_reformats_orchestrator_json():
+    """
+    The orchestrator's final AIMessage content (read from the checkpoint
+    conversation, independently of root_cause_summary) must be reformatted
+    from structured JSON into markdown for the Triage Journey tab, exactly
+    like the Root Cause tab already is.
+    """
+    analysis_data = {
+        "all_messages": [
+            {
+                "type": "AIMessage",
+                "name": None,
+                "content": STRUCTURED_JSON_RCA,
+                "timestamp": "2026-12-23T12:31:08+00:00",
+                "tool_calls": [],
+            },
+        ]
+    }
+
+    with patch(
+        "src.server.apis_v1.helpers.get_triage_analysis_data",
+        new=AsyncMock(return_value=analysis_data),
+    ):
+        messages = await get_formatted_triage_analysis_messages("thread-1")
+
+    assert len(messages) == 1
+    assert "```" not in messages[0].content
+    assert "## Conclusion" in messages[0].content
+    assert "**Root Cause**: Memory spike from traffic" in messages[0].content
+
+
+@pytest.mark.asyncio
+async def test_get_formatted_triage_analysis_messages_leaves_legacy_markdown_unchanged():
+    """Sub-agent / legacy orchestrator messages (plain markdown) must pass through untouched."""
+    analysis_data = {
+        "all_messages": [
+            {
+                "type": "AIMessage",
+                "name": "kafka_observability_agent",
+                "content": LEGACY_MARKDOWN_RCA,
+                "timestamp": "2026-12-23T12:31:08+00:00",
+                "tool_calls": [],
+            },
+        ]
+    }
+
+    with patch(
+        "src.server.apis_v1.helpers.get_triage_analysis_data",
+        new=AsyncMock(return_value=analysis_data),
+    ):
+        messages = await get_formatted_triage_analysis_messages("thread-1")
+
+    assert len(messages) == 1
+    assert messages[0].content == LEGACY_MARKDOWN_RCA
