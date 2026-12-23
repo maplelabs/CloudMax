@@ -354,6 +354,13 @@ async def get_formatted_triage_analysis_messages(thread_id: str) -> List[Union[T
                             content = "Code analysis complete. See tool execution details above for the full analysis."
                             logger.info(f"Truncated Code_Triage_Agent extra analysis ({original_length} chars removed)")
 
+                    # Auto-detect and reformat structured-JSON RCA content (produced by the
+                    # orchestrator's final message when incident intelligence is on) into
+                    # readable markdown, same as the Root Cause tab. Legacy markdown content
+                    # (every sub-agent message, and orchestrator messages when the flag is
+                    # off) is returned unchanged -- see format_rca_for_display() docstring.
+                    content = format_rca_for_display(content)
+
                     message = TriageAIMessage(
                         agent_name=agent_name,
                         content=content,
