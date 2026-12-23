@@ -8,6 +8,8 @@ from src.server.models.api.enums import Status
 from src.server.services.incident_intelligence import (
     _similar_incidents,
     _similar_runbooks,
+    format_rca_for_display,
+    format_structured_rca_as_markdown,
     parse_structured_rca,
 )
 from src.server.services.runbook_generation import (
@@ -46,6 +48,71 @@ def test_parse_structured_rca_accepts_json_fence_and_all_required_fields():
 def test_parse_structured_rca_rejects_invalid_contract(output):
     with pytest.raises(ValueError, match="required JSON schema"):
         parse_structured_rca(output)
+
+
+def test_format_structured_rca_as_markdown_renders_ui_parseable_conclusion():
+    rca = parse_structured_rca(
+        """```json
+{
+  "root_cause_summary": "Memory spike from traffic",
+  "evidence_collected": ["Memory increased from 112MB to 146MB", "CPU increased to 2.33%"],
+  "confidence_level": "High",
+  "confidence_reasoning": "Multiple consistent metrics support this",
+  "resolution_steps": ["Scale service horizontally"]
+}
+```"""
+    )
+
+    markdown = format_structured_rca_as_markdown(rca)
+
+    # Must contain the markers core/frontend/.../RootCauseContent.tsx parses for.
+    assert "## Conclusion" in markdown
+    assert "**Root Cause**: Memory spike from traffic" in markdown
+    assert "**Analysis**: Multiple consistent metrics support this (Confidence: High)" in markdown
+    assert "- Memory increased from 112MB to 146MB" in markdown
+    assert "- Scale service horizontally" in markdown
+
+
+def test_format_structured_rca_as_markdown_handles_no_evidence_or_resolution_steps():
+    rca = parse_structured_rca(
+        '{"root_cause_summary":"unknown","evidence_collected":[],'
+        '"confidence_level":"Low","confidence_reasoning":"No concrete evidence found"}'
+    )
+
+    markdown = format_structured_rca_as_markdown(rca)
+
+    assert "- No evidence details were recorded." in markdown
+    assert "**Root Cause**: unknown" in markdown
+    assert "Suggested Resolution Steps" not in markdown
+
+
+def test_format_rca_for_display_reformats_structured_json_rca():
+    raw = (
+        '```json\n{"root_cause_summary":"DB pool exhaustion","evidence_collected":'
+        '["Pool at 100%"],"confidence_level":"High","confidence_reasoning":"Clear evidence",'
+        '"resolution_steps":[]}\n```'
+    )
+
+    result = format_rca_for_display(raw)
+
+    assert "```" not in result
+    assert "## Conclusion" in result
+    assert "**Root Cause**: DB pool exhaustion" in result
+
+
+def test_format_rca_for_display_leaves_legacy_markdown_unchanged():
+    legacy_markdown = (
+        "# Alert Investigation Summary\n\n## Facts Collected\n\n"
+        "### Application Layer\n- **Finding**: Something happened\n\n"
+        "## Conclusion\n\n**Root Cause**: Something\n**Analysis**: Because of something"
+    )
+
+    assert format_rca_for_display(legacy_markdown) == legacy_markdown
+
+
+@pytest.mark.parametrize("empty_value", ["", None])
+def test_format_rca_for_display_passes_through_empty_values(empty_value):
+    assert format_rca_for_display(empty_value) == empty_value
 
 
 @pytest.mark.asyncio
