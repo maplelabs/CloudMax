@@ -19,6 +19,7 @@ from src.server.models.api.alert_traige import TriageAIMessage, TriageToolMessag
 from src.server.models.api.alert_remediation import RemediationStepResponse, RemediationStepsResponse
 from src.server.models.api.enums import RemediationApprovalStatus, RemediationSubjectType, Status, ToolResponseType
 from src.server.models.db import AlertDBModel, RemediationStepApprovalDBModel, TriageDBModel, EvaluationDBModel
+from src.server.services.incident_intelligence import format_rca_for_display
 from src.server.utilities import get_triage_analysis_data
 
 logger = logging.getLogger(__name__)
@@ -433,9 +434,12 @@ def format_root_cause_analysis_content(latest_triage: Optional[TriageDBModel]) -
     """
     if latest_triage:
         if latest_triage.status == Status.SUCCESS:  # type: ignore
-            # Return the actual root cause summary which is already a markdown
-            # type: ignore
-            return latest_triage.root_cause_summary
+            # root_cause_summary is markdown for triages run while incident
+            # intelligence was off, but a structured JSON blob (needed by the
+            # incident-sync job) for triages run while it was on. Reformat the
+            # latter into markdown for display; format_rca_for_display() leaves
+            # already-markdown content unchanged.
+            return format_rca_for_display(latest_triage.root_cause_summary)
         elif latest_triage.status == Status.PENDING:  # type: ignore
             return "**Status:** Analysis pending\n\nThe root cause analysis has not been started yet. Please trigger a manual triage to generate the root cause analysis."
         elif latest_triage.status == Status.QUEUED:  # type: ignore
@@ -470,7 +474,12 @@ def format_group_root_cause_analysis_content(group, for_individual_alert: bool =
     """
     # Priority 1: If triage is completed, show the actual root cause from triage
     if group.triage_status == "completed":
-        return group.root_cause_summary or "**Status:** Completed\n\nNo root cause summary available."
+        if not group.root_cause_summary:
+            return "**Status:** Completed\n\nNo root cause summary available."
+        # See the matching comment in format_root_cause_analysis_content() above --
+        # this reformats a structured-JSON RCA (stored when incident intelligence
+        # was on) into markdown; already-markdown content passes through unchanged.
+        return format_rca_for_display(group.root_cause_summary)
 
     # Priority 2: If triage is in progress, show status message
     if group.triage_status == "in_progress":
