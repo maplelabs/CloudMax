@@ -412,6 +412,22 @@ async def get_runbook(
             logger.warning(f"Runbook not found: {id}")
             raise HTTPException(status_code=404, detail=f"Runbook with ID '{id}' not found")
 
+        # Build the response from the already-loaded `runbook` object BEFORE
+        # recording usage: record_runbook_usage() issues a bulk UPDATE against
+        # this same row, and Runbook.updated_at has onupdate=CURRENT_TIMESTAMP,
+        # so SQLAlchemy expires that attribute on this in-session instance
+        # once the UPDATE runs. Reading runbook.updated_at afterward requires
+        # a lazy reload outside of an awaited context, which raises
+        # sqlalchemy.exc.MissingGreenlet. Reading first also means the
+        # response reflects actual last-content-update time, not a
+        # view-triggered bump of updated_at.
+        response = RunbookDetailResponse(
+            id=str(runbook.id),
+            name=runbook.title,
+            created_at=runbook.created_at,
+            updated_at=runbook.updated_at,
+            content=runbook.content
+        )
         await record_runbook_usage(
             session,
             runbook_id=runbook.id,
@@ -419,13 +435,6 @@ async def get_runbook(
             actor_user_id=(
                 current_user.id if isinstance(current_user.id, int) else None
             ),
-        )
-        response = RunbookDetailResponse(
-            id=str(runbook.id),
-            name=runbook.title,
-            created_at=runbook.created_at,
-            updated_at=runbook.updated_at,
-            content=runbook.content
         )
         await session.commit()
         logger.info(f"Successfully retrieved runbook: {runbook.title}")
