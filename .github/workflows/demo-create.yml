@@ -1220,10 +1220,10 @@ jobs:
               # admin@email.com (not the Grafana default "admin") -- every
               # curl call below must authenticate as that same login, or every
               # authenticated endpoint (search/serviceaccounts/tokens) 401s.
-              # /api/health doesn't require auth at all, so the readiness loop
+              # /api/health doesn'\''t require auth at all, so the readiness loop
               # below passing proves nothing about whether these credentials are
               # actually valid -- confirmed via a real failure where the
-              # readiness check passed but every authenticated call below 401'd
+              # readiness check passed but every authenticated call below 401'\''d
               # because "admin" was hardcoded here instead of "admin@email.com".
               ADMIN_USER="admin@email.com"
 
