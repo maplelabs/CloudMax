@@ -106,7 +106,7 @@ class AppConfig(TimestampMixin, Base):
     remediation_generation_enabled = Column(Boolean, nullable=False, default=True)
 
     # Incident intelligence (auto-incident creation + AI runbook proposal generation) flag
-    incident_intelligence_enabled = Column(Boolean, nullable=False, default=False)
+    incident_intelligence_enabled = Column(Boolean, nullable=False, default=True)
 
     # Alert grouping configuration
     alert_grouping_config = Column(

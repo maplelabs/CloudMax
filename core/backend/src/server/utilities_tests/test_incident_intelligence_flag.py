@@ -36,13 +36,13 @@ async def test_incident_intelligence_enabled_false_when_disabled_in_config():
 
 
 @pytest.mark.asyncio
-async def test_incident_intelligence_enabled_defaults_false_when_key_missing():
-    # Unlike remediation_generation_enabled (defaults True when the key is missing,
-    # e.g. a pre-Phase-1 DB row), this flag defaults to False on a fresh/old DB --
-    # it's a brand-new, unreviewed opt-in, not an established feature being extended.
+async def test_incident_intelligence_enabled_defaults_true_when_key_missing():
+    # Same as remediation_generation_enabled: defaults True when the key is missing,
+    # e.g. a pre-Phase-1 DB row or a fresh DB -- it's now an established,
+    # on-by-default feature.
     with patch.object(config_module, "async_db_session", return_value=AsyncSessionCtx()), \
          patch.object(config_module, "get_app_config", new=AsyncMock(return_value={})):
-        assert await config_module.is_incident_intelligence_enabled() is False
+        assert await config_module.is_incident_intelligence_enabled() is True
 
 
 @pytest.mark.asyncio

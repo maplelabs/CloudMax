@@ -166,15 +166,14 @@ async def test_get_config_no_data_returns_default(client):
     assert data["deployment"] == "custom"
     assert data["alert_triage_config"]["enabled_severities"] == ["P1"]
     assert data["custom_deployment"]["primary_llm_config"]["api_key"] == ""
-    # incident_intelligence_enabled defaults to False on a fresh DB (unlike
-    # remediation_generation_enabled, which defaults True) -- it's a brand-new,
-    # unreviewed opt-in feature.
-    assert data["incident_intelligence_enabled"] is False
+    # incident_intelligence_enabled defaults to True on a fresh DB, same as
+    # remediation_generation_enabled.
+    assert data["incident_intelligence_enabled"] is True
 
 
 async def test_config_incident_intelligence_enabled_round_trip(client):
     """Test that incident_intelligence_enabled persists through POST then GET,
-    and defaults to False when omitted from the request."""
+    and defaults to True when omitted from the request."""
     with patch('src.server.apis_v1.config.validate_all_connections_from_request') as mock_validate:
         mock_validate.return_value = {
             "primary_llm": {"success": True, "message": "Connection successful", "response_time_ms": 100},
@@ -230,13 +229,13 @@ async def test_config_incident_intelligence_enabled_round_trip(client):
             "chaos_system_enabled": False
         }
 
-        # POST without the field at all -> should default to False, not error
+        # POST without the field at all -> should default to True, not error
         response = await client.post("/v1/config", json=base_config_data)
         assert response.status_code == 200
 
         response = await client.get("/v1/config")
         assert response.status_code == 200
-        assert response.json()["incident_intelligence_enabled"] is False
+        assert response.json()["incident_intelligence_enabled"] is True
 
         # PUT (update) with the field explicitly set True -> should persist as True
         response = await client.put("/v1/config", json={**base_config_data, "incident_intelligence_enabled": True})
