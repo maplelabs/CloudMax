@@ -574,7 +574,7 @@ class SetupConfigRequestOrResponse(BaseModel):
         default=True, description="Enable automatic remediation plan generation (Remedy Agent) after triage"
     )
     incident_intelligence_enabled: bool = Field(
-        default=False, description="Enable automatic incident creation and AI runbook proposal generation after triage"
+        default=True, description="Enable automatic incident creation and AI runbook proposal generation after triage"
     )
     default_config: bool = Field(default=False, description="Whether this is the default configuration")
 

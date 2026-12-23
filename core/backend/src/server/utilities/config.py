@@ -397,10 +397,10 @@ async def get_app_config(db_session: AsyncSession, use_cache: bool = True) -> Di
     # ==================== INCIDENT INTELLIGENCE CONFIGURATION ====================
     if db_config:
         config["incident_intelligence_enabled"] = (
-            db_config.incident_intelligence_enabled if hasattr(db_config, 'incident_intelligence_enabled') else False
+            db_config.incident_intelligence_enabled if hasattr(db_config, 'incident_intelligence_enabled') else True
         )
     else:
-        config["incident_intelligence_enabled"] = False
+        config["incident_intelligence_enabled"] = True
 
     # Cache the config
     if use_cache:
@@ -681,11 +681,11 @@ async def is_incident_intelligence_enabled() -> bool:
     Check if incident intelligence (auto-incident creation + AI runbook proposal
     generation) is enabled in the database configuration.
 
-    Unlike remediation_generation_enabled, this defaults to False in every case
-    -- missing key, fresh DB, or a DB read failure -- because it is a brand-new,
-    unreviewed feature opt-in, not an established one being extended. It also
-    gates a real LLM call (similarity-context embedding + proposal generation),
-    so a DB read failure should never silently enable it.
+    Defaults to True -- missing key or fresh DB -- now that this is an established,
+    on-by-default feature rather than a new opt-in. A DB read failure still fails
+    closed (returns False) because it gates a real LLM call (similarity-context
+    embedding + proposal generation), so a DB read failure should never silently
+    enable it.
 
     Returns:
         bool: True if incident intelligence is enabled, False otherwise (fail closed)
@@ -696,7 +696,7 @@ async def is_incident_intelligence_enabled() -> bool:
             # IMPORTANT: use_cache=False to ensure feature flags are always fresh
             # Feature flags must take effect immediately when changed via Setup UI
             config = await get_app_config(db_session, use_cache=False)
-            return config.get("incident_intelligence_enabled", False)
+            return config.get("incident_intelligence_enabled", True)
     except Exception:
         logger.exception(f"Failed to load incident intelligence config from database")
         return False

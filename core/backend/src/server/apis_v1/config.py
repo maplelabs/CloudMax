@@ -65,7 +65,7 @@ def create_default_setup_response() -> SetupConfigRequestOrResponse:
         automatic_triage=True,
         alert_grouping_enabled=True,
         remediation_generation_enabled=True,
-        incident_intelligence_enabled=False,
+        incident_intelligence_enabled=True,
         default_config=True
     )
 
@@ -337,7 +337,7 @@ async def get_config(
             "automatic_triage": config.automatic_triage,
             "alert_grouping_enabled": getattr(config, 'alert_grouping_enabled', True),
             "remediation_generation_enabled": getattr(config, 'remediation_generation_enabled', True),
-            "incident_intelligence_enabled": getattr(config, 'incident_intelligence_enabled', False),
+            "incident_intelligence_enabled": getattr(config, 'incident_intelligence_enabled', True),
             "default_config": False  # Explicitly set to False for existing config
         }
 
