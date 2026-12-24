@@ -908,6 +908,40 @@ No source files changed in this round (documentation-only); the Step 7
 regression numbers (838 passed / 47 pre-existing failed / 1 pre-existing
 skipped) from Round 7 still stand unchanged.
 
+### Round 9 -- closed a real-DB verification gap for `find_runbook_matches()`
+Every test of `find_runbook_matches()` up to this point (`test_runbook_similarity.py`,
+and indirectly via the 3 callers' own test suites) used a mocked
+`session`/`result` -- the exact kind of test that let the Round 7 `NameError`
+slip through, since a mock can't catch a bad column reference, a wrong
+pgvector operator, or a SQL syntax error either. The repo already has a
+precedent for closing this class of gap (`test_similar_incidents_index.py`,
+`test_runbook_generation_race_conditions.py` both use a real
+`pgvector/pgvector:pg15` testcontainer), but no equivalent existed for the
+new shared function.
+
+Confirmed Docker is available in this environment and added
+`src/server/services/tests/test_runbook_similarity_real_db.py`: 5 new tests
+running `find_runbook_matches()` against a real Postgres+pgvector instance
+with real `RunbookDBModel` rows (seeded via raw SQL, mirroring the existing
+testcontainer tests' style) covering nearest-neighbor ranking, the
+`require_approved=True/False` filter switch, NULL-embedding exclusion, and
+`limit`.
+
+**One real bug caught in the test itself, not the implementation**: the first
+draft of the "near vs far" ranking test seeded a "far" runbook with an
+all-0.9s embedding, expecting it to rank behind an all-0.1s "near" one --
+this failed, because cosine similarity depends only on vector *direction*,
+not magnitude, and two differently-scaled constant vectors point in exactly
+the same direction (distance 0 for both, not 0 and ~0.2 as assumed). Fixed by
+using a genuinely orthogonal (alternating +1/-1) vector for the "far" case
+instead. This is exactly the kind of false assumption a real pgvector run
+catches and a hand-reasoned mock-based test would not have.
+
+All 5 new tests pass against the real database. Full suite re-run:
+**843 passed / 47 pre-existing failed (same IDs as every prior run) / 1
+pre-existing skipped** -- the +5 over Round 7/8's 838 is exactly these new
+tests; zero regressions.
+
 ## 8. Open questions for follow-up (explicitly out of scope here)
 
 1. Should `get_similarity_context_for_alert/group`'s pre-RCA prompt context
