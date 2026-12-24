@@ -972,6 +972,44 @@ write) are now verified against a real pgvector-backed Postgres, not just
 mocks, closing the specific class of gap that let Round 7's bug through
 undetected for as long as it did.
 
+### Round 11 -- re-derived the limit-vs-threshold proof by hand, then closed a real test gap it led to
+This round re-derived §4.2.2's "moving the KB tool's threshold from SQL to
+Python is safe" proof from scratch, independently of the already-written
+text, specifically hunting for the counter-example a quick skim would miss:
+*could a lower-ranked-but-passing runbook be excluded because a
+higher-ranked-but-failing one "used up" a limit slot first?* Working through
+it concretely (ranks are by distance ascending; a passing row's distance is
+by definition ≤ the cutoff and a failing row's is > the cutoff, so in
+distance order every passing row outranks every failing row) confirms this
+is structurally impossible -- any failing row occupying a limit slot ahead of
+a passing row would require its distance to be both ≤ and > the cutoff
+simultaneously. The existing proof holds; no bug here. (Worth recording that
+this needed a careful by-hand re-derivation, not just a re-read, since the
+first-pass intuition was that a shortfall looked plausible.)
+
+That exercise prompted checking whether the actual Python post-filter this
+proof is about (`knowledge_rag.py`'s `if similarity_score <
+KNOWLEDGE_BASE_MIN_SIMILARITY: continue`, the one that replaced the old SQL
+`WHERE distance <= ...`) had any test actually exercising it. It did not --
+`test_knowledge_rag.py` had no test seeding a mixed above/below-threshold
+match set and asserting the below-threshold one never reaches the final
+answer. (Separately confirmed this filter is intentionally redundant with a
+pre-existing, out-of-scope "LAYER 1: Filter by similarity threshold" check
+further down the same function, itself already a safety net against the old
+SQL-side filter -- so this was a coverage gap, not a behavior change, and
+left the pre-existing LAYER 1/2/3 code untouched per the no-unrelated-changes
+scope rule.)
+
+Added `test_below_min_similarity_match_is_excluded_from_result` to
+`test_knowledge_rag.py`: seeds one passing match (distance 0.1) and one
+failing match (distance 0.9, threshold is 0.50) that the fake LLM "selects"
+both of, and asserts only the passing match's content reaches the final
+answer. Passes.
+
+Full suite re-run: **845 passed / 47 pre-existing failed (same IDs) / 1
+pre-existing skipped** -- the +1 over Round 10's 844 is this new test; zero
+regressions.
+
 ## 8. Open questions for follow-up (explicitly out of scope here)
 
 1. Should `get_similarity_context_for_alert/group`'s pre-RCA prompt context
