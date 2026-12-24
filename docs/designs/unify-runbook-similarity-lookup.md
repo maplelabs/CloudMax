@@ -1,7 +1,10 @@
 # Design & Implementation Plan: Unify Runbook Similarity Lookup (Option A)
 
 - **Branch:** `feature/unify-runbook-similarity-lookup`
-- **Status:** Design — not yet implemented
+- **Status:** Implemented (Steps 1-5, 7 of §5 complete and verified against a
+  real pytest run; see Round 7 in §7 for a critical post-implementation bug
+  found and fixed). Step 6 (demo-environment threshold calibration / live
+  verification of alerts 1/2/3) is the one remaining, explicitly deferred item.
 - **Author:** Investigation triggered by "Similar Approved Runbooks" showing empty
   results on `/alerts/1`, `/alerts/2`, `/alerts/3` despite directly relevant,
   approved runbooks existing.
@@ -316,7 +319,7 @@ All on branch `feature/unify-runbook-similarity-lookup`.
 ### Step 0 — Branch & scaffolding (done)
 - [x] Branch created off latest `main`.
 
-### Step 1 — Add the shared module, no behavior change yet
+### Step 1 — Add the shared module, no behavior change yet (done)
 - Add `core/backend/src/server/services/runbook_similarity.py` with
   `find_runbook_matches()`, `RUNBOOK_DUPLICATE_MERGE_THRESHOLD`,
   `RUNBOOK_DISPLAY_SIMILARITY_THRESHOLD` as designed above.
@@ -337,7 +340,7 @@ All on branch `feature/unify-runbook-similarity-lookup`.
   column, or index changes; only Python-level query/threshold/embedding-text
   logic changes.
 
-### Step 2 — Migrate `incident_intelligence.py::_similar_runbooks()` to the shared helper
+### Step 2 — Migrate `incident_intelligence.py::_similar_runbooks()` to the shared helper (done)
 - Replace its internal SQL with a call to `find_runbook_matches(session,
   embedding, limit=limit, require_approved=True)`, keeping its own existing
   Python post-filter (`[m for m in matches if m["similarity_score"] >=
@@ -363,7 +366,7 @@ All on branch `feature/unify-runbook-similarity-lookup`.
   same file; only the duplicated *query-building* code is removed, not the
   import.
 
-### Step 3 — Migrate `runbook_generation.py`'s dedup check
+### Step 3 — Migrate `runbook_generation.py`'s dedup check (done)
 - Replace the inline SQL block in `create_runbook_proposal_from_incident`
   with `matches = await find_runbook_matches(session, query_embedding,
   limit=1, require_approved=True)`, then apply the exact same
@@ -429,7 +432,7 @@ All on branch `feature/unify-runbook-similarity-lookup`.
   overlap; only a same-file edit-proximity note for whoever merges both
   branches eventually.
 
-### Step 4 — Migrate `knowledge_rag.py`'s agent tool query
+### Step 4 — Migrate `knowledge_rag.py`'s agent tool query (done)
 - Inside the existing `async with async_db_session() as db:` block, replace
   the inline SQL block with `matches = await find_runbook_matches(db,
   query_embedding_list, limit=KNOWLEDGE_BASE_MAX_DOCUMENTS,
@@ -476,7 +479,7 @@ All on branch `feature/unify-runbook-similarity-lookup`.
   runbook with `needs_review=True` (today's behavior) to lock in that this
   migration didn't silently add the approved-only filter.
 
-### Step 5 — Incident re-embedding on RCA completion
+### Step 5 — Incident re-embedding on RCA completion (done)
 - Implement the `update_incident_rca()` change from §4.3.
 - New unit test: mock `embed_text`, call `update_incident_rca`, assert it
   was invoked with a string containing `root_cause_summary` and each
@@ -493,7 +496,7 @@ All on branch `feature/unify-runbook-similarity-lookup`.
   `test_incident_intelligence.py` where `update_incident_rca` is exercised
   for real.
 
-### Step 6 — Threshold calibration against the demo environment
+### Step 6 — Threshold calibration against the demo environment (NOT STARTED -- deferred; requires live demo VM access, see §7 Round 6/7 notes)
 - Deploy the branch to a throwaway demo VM (`demo-create.yml` with a scratch
   `demo_name`), replay alerts 1/2/3 (or re-trigger the corresponding faults),
   and record actual similarity scores for the three known-good runbook
@@ -502,7 +505,7 @@ All on branch `feature/unify-runbook-similarity-lookup`.
   scores (keep a safety margin above `KNOWLEDGE_BASE_MIN_SIMILARITY`).
 - Tear down the scratch demo (`demo-destroy.yml`).
 
-### Step 7 — Full regression pass
+### Step 7 — Full regression pass (done -- see Round 6/7 results in §7 for actual pass/fail counts)
 - `pytest core/backend/src/server/services/tests/test_incident_intelligence.py`
 - `pytest core/backend/src/triage/agent_tools/tests/test_knowledge_rag.py`
 - `pytest core/backend/src/alert_grouping/tests/test_group_triage_service.py`
@@ -872,6 +875,38 @@ verified against running code, not just plan review. Step 6 (demo-environment
 seeding and live verification of alerts 1/2/3) remains the one explicitly
 deferred, not-yet-executed item -- flagged again below, unchanged from
 Round 6's note.
+
+### Round 8 (documentation-consistency pass) -- stale status/step markers found and fixed
+With the Round 7 bug fixed and the suite stable, this round re-read the
+**document itself** end to end (rather than the code) looking for drift
+between what it claims and what's actually true after implementation:
+
+1. **Stale header:** line 4 still said "Status: Design -- not yet
+   implemented" despite Steps 1-5 and 7 being fully implemented, tested, and
+   committed (`1e4cf9ed`, `01a85393`). Fixed to reflect actual status and
+   point at Step 6 as the one remaining item.
+2. **Stale step headings:** `### Step 1` through `### Step 5` and `### Step 7`
+   in §5 had no completion marker (only `### Step 0` said "(done)"), which
+   would mislead a reader skimming the plan into thinking none of the
+   detailed work described under them had happened. Added "(done)" to each
+   completed step heading and an explicit "(NOT STARTED -- deferred...)"
+   marker on Step 6 so the plan's own structure, not just prose buried in
+   §7, makes the true state unambiguous at a glance.
+3. Re-verified (not re-derived) every cross-reference touched by this pass
+   still holds: grepped for any other `RUNBOOK_SIMILARITY_THRESHOLD` leftover
+   (none), confirmed the module docstring's "Three call sites use this"
+   claim against a fresh grep of `find_runbook_matches` call sites across
+   `src/` (exactly 3: `incident_intelligence.py`, `runbook_generation.py`,
+   `knowledge_rag.py`, matching), and spot-checked the frontend
+   (`useIncidents.ts`, `RemediationStepsTab.tsx`, `GroupRemediationStepsTab.tsx`)
+   for any hardcoded threshold/shape assumption that this backend-only change
+   could have broken -- found none; the frontend only renders
+   `similarity_score` as a raw percentage and checks `.length === 0`, both
+   unaffected by this change.
+
+No source files changed in this round (documentation-only); the Step 7
+regression numbers (838 passed / 47 pre-existing failed / 1 pre-existing
+skipped) from Round 7 still stand unchanged.
 
 ## 8. Open questions for follow-up (explicitly out of scope here)
 
