@@ -263,6 +263,34 @@ async def test_similar_runbooks_returns_only_matches_at_or_above_eighty_percent(
     assert [match["similarity_score"] for match in matches] == [0.81, 0.8]
 
 
+def test_similar_runbooks_match_dict_is_compatible_with_api_response_model():
+    """_similar_runbooks() now goes through the shared find_runbook_matches(),
+    whose dicts include a 'distance' key that the pre-refactor _similar_runbooks
+    never returned (see runbook_similarity.py). apis_v1/incidents.py builds
+    SimilarRunbookResponse(**item) directly from these dicts -- confirms the
+    extra key doesn't break that call (Pydantic v2's default `extra='ignore'`
+    silently drops it), since nothing else here exercises the real API model.
+    """
+    from src.server.models.api.incident_intelligence import SimilarRunbookResponse
+
+    match = {
+        "id": 1,
+        "title": "Runbook 1",
+        "content": "Runbook content",
+        "distance": 0.19,
+        "similarity_score": 0.81,
+    }
+
+    response = SimilarRunbookResponse(**match)
+
+    assert response.model_dump() == {
+        "id": 1,
+        "title": "Runbook 1",
+        "content": "Runbook content",
+        "similarity_score": 0.81,
+    }
+
+
 @pytest.mark.asyncio
 async def test_update_incident_rca_reembeds_with_richer_rca_text(monkeypatch):
     """Fixes the 'sparse query' half of the similar-runbooks bug: once an RCA

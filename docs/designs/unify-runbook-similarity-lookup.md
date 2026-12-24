@@ -1056,6 +1056,41 @@ Full suite re-run: **846 passed / 47 pre-existing failed (same IDs) / 1
 pre-existing skipped** -- the +1 over Round 11's 845 is this new test; zero
 regressions.
 
+### Round 13 -- verified the new `distance` key doesn't break the API response model, with a real test instead of manual experimentation
+Noticed something not previously checked in any round: the original (pre-
+refactor) `_similar_runbooks()` dicts only ever had `{id, title, content,
+similarity_score}`. The new shared `find_runbook_matches()` adds a `distance`
+key to every dict (needed internally, and intentionally exposed since
+`runbook_generation.py` and `knowledge_rag.py` both read `match["distance"]`).
+That extra key now flows, unchanged, into
+`apis_v1/incidents.py::_response_for_incident()`'s
+`SimilarRunbookResponse(**item)` call -- which unpacks the dict directly into
+a Pydantic model that was never written with a `distance` field.
+
+Verified by hand first (`SimilarRunbookResponse(**{..., "distance": 0.3})` in
+a scratch Python shell) that Pydantic v2's default `extra='ignore'` silently
+drops the unknown key rather than raising -- confirmed also by checking
+neither this model nor any shared base class sets `model_config =
+ConfigDict(extra="forbid")`. Checked the other two callers
+(`runbook_generation.py`, `knowledge_rag.py`) access dict keys individually
+(`match["similarity_score"]`, `match["content"]`, etc.), never `**match`
+unpacking into a model, so they were never at risk -- `incidents.py` is the
+only `**`-unpacking call site.
+
+Turned the manual verification into a durable test rather than leaving it as
+a one-off check: added
+`test_similar_runbooks_match_dict_is_compatible_with_api_response_model` to
+`test_incident_intelligence.py`, which constructs the real
+`SimilarRunbookResponse` from a dict containing the extra `distance` key and
+asserts the serialized output is exactly the pre-refactor 4-field shape. If a
+future change ever sets `extra="forbid"` on this model (or a shared base
+class it adopts), this test will catch it instead of a confusing 500 in
+production.
+
+Full suite re-run: **847 passed / 47 pre-existing failed (same IDs) / 1
+pre-existing skipped** -- the +1 over Round 12's 846 is this new test; zero
+regressions.
+
 ## 8. Open questions for follow-up (explicitly out of scope here)
 
 1. Should `get_similarity_context_for_alert/group`'s pre-RCA prompt context
