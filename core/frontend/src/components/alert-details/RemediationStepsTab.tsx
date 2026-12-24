@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { RefreshCw, Clock, ShieldAlert, Terminal, Check, X, Link2, FilePlus2 } from "lucide-react";
+import { RefreshCw, Clock, ShieldAlert, Terminal, Check, X } from "lucide-react";
 import { toast } from "sonner";
 import { Card, CardContent } from "../ui/card";
 import { Button } from "../ui/button";
@@ -7,11 +7,8 @@ import { RemediationStepsResponse } from "../../types/alerts";
 import {
   useApproveRemediationStep, useRejectRemediationStep, useRegenerateRemediationSteps,
 } from "../../hooks/useAlerts";
-import {
-  linkRunbookToIncident,
-  useIncidentForAlert,
-  useRequestRunbookProposal,
-} from "../../hooks/useIncidents";
+import { useIncidentForAlert } from "../../hooks/useIncidents";
+import { RunbookIntelligenceSection } from "../incident-intelligence/RunbookIntelligenceSection";
 
 interface RemediationStepsTabProps {
   alertId: string;
@@ -39,7 +36,6 @@ export const RemediationStepsTab = ({ alertId, remediation, remediationLoading }
   const regenerateSteps = useRegenerateRemediationSteps(alertId);
 
   const { data: incident } = useIncidentForAlert(alertId);
-  const requestRunbookProposal = useRequestRunbookProposal();
 
   const handleApprove = async (stepIndex: number) => {
     try {
@@ -215,115 +211,7 @@ export const RemediationStepsTab = ({ alertId, remediation, remediationLoading }
         </CardContent>
       </Card>
 
-      {incident && (
-        <div className="mt-4 grid gap-4 lg:grid-cols-2">
-          <Card className="box-shadow rounded-lg">
-            <CardContent className="space-y-3 p-6">
-              <h3 className="font-semibold">Runbook Intelligence</h3>
-              <p className="text-sm">{incident.rca.root_cause_summary}</p>
-              {incident.rca.evidence_collected.length > 0 && (
-                <ul className="list-disc space-y-1 pl-5 text-sm text-muted-foreground">
-                  {incident.rca.evidence_collected.map((item, index) => (
-                    <li key={`${index}-${item}`}>{item}</li>
-                  ))}
-                </ul>
-              )}
-              {incident.rca.root_cause_summary && (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={requestRunbookProposal.isPending}
-                  onClick={async () => {
-                    try {
-                      const proposal = await requestRunbookProposal.mutateAsync(incident.id);
-                      toast.success(
-                        `${proposal.proposal_type === "UPDATE" ? "Update" : "New"} runbook proposal sent for review`,
-                      );
-                    } catch (proposalError) {
-                      toast.error(
-                        proposalError instanceof Error
-                          ? proposalError.message
-                          : "Failed to request runbook proposal",
-                      );
-                    }
-                  }}
-                >
-                  <FilePlus2 className="mr-2 h-4 w-4" />
-                  Generate runbook proposal
-                </Button>
-              )}
-            </CardContent>
-          </Card>
-
-          <Card className="box-shadow rounded-lg">
-            <CardContent className="space-y-4 p-6">
-              <section>
-                <h3 className="font-semibold">Similar past incidents</h3>
-                {incident.similar_incidents.length === 0 ? (
-                  <p className="mt-2 text-sm text-muted-foreground">
-                    No similar incidents with successful triage and a valid RCA matched this alert.
-                  </p>
-                ) : (
-                  <div className="mt-2 space-y-3">
-                    {incident.similar_incidents.map((match) => (
-                      <article key={match.id} className="border-b pb-3 last:border-0">
-                        <div className="flex justify-between gap-2 text-sm">
-                          <span className="font-medium">{match.title}</span>
-                          <span className="text-muted-foreground">
-                            {Math.round(match.similarity_score * 100)}%
-                          </span>
-                        </div>
-                        {match.root_cause_summary && (
-                          <p className="mt-1 text-sm">{match.root_cause_summary}</p>
-                        )}
-                        {match.resolution_steps.length > 0 && (
-                          <ul className="mt-1 list-disc pl-5 text-xs text-muted-foreground">
-                            {match.resolution_steps.map((step, index) => (
-                              <li key={`${match.id}-${index}`}>{step}</li>
-                            ))}
-                          </ul>
-                        )}
-                      </article>
-                    ))}
-                  </div>
-                )}
-              </section>
-              <section>
-                <h3 className="font-semibold">Similar approved runbooks</h3>
-                {incident.similar_runbooks.map((runbook) => (
-                  <div key={runbook.id} className="mt-2 flex items-center justify-between gap-2">
-                    <span className="text-sm">{runbook.title}</span>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={async () => {
-                        try {
-                          await linkRunbookToIncident(incident.id, runbook.id);
-                          toast.success("Runbook linked to incident");
-                        } catch (linkError) {
-                          toast.error(
-                            linkError instanceof Error
-                              ? linkError.message
-                              : "Failed to link runbook",
-                          );
-                        }
-                      }}
-                    >
-                      <Link2 className="mr-2 h-4 w-4" />
-                      Link
-                    </Button>
-                  </div>
-                ))}
-                {incident.similar_runbooks.length === 0 && (
-                  <p className="mt-2 text-sm text-muted-foreground">
-                    No approved runbooks matched this alert.
-                  </p>
-                )}
-              </section>
-            </CardContent>
-          </Card>
-        </div>
-      )}
+      {incident && <RunbookIntelligenceSection incident={incident} />}
     </div>
   );
 };
