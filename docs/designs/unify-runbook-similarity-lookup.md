@@ -793,6 +793,86 @@ pytest run (working venv built from `py_requirements.txt`), not predicted:
   remaining open item before this branch is considered demo-verified, not a
   gap in the unit-level verification above.
 
+### Round 7 (post-implementation code review) -- 1 critical bug found and fixed
+After Round 6's implementation pass and the Step 7 regression run both
+reported clean, this round re-read the actual merged diff (not the plan)
+line by line, specifically hunting for exactly the class of error a
+mechanical "extract shared helper" refactor is prone to: a name used in the
+new code but never imported.
+
+**Critical finding**: `incident_intelligence.py` references
+`RUNBOOK_DISPLAY_SIMILARITY_THRESHOLD` at 5 call sites
+(`get_similarity_context_for_alert`, `get_similarity_context_for_group`,
+`ensure_incident_for_alert`, `ensure_incident_for_group`,
+`get_similar_resources_for_incident`), but the Step 2 import statement only
+pulled in `RUNBOOK_DUPLICATE_MERGE_THRESHOLD` and `find_runbook_matches` from
+`runbook_similarity` -- `RUNBOOK_DISPLAY_SIMILARITY_THRESHOLD` was never
+imported. Reproduced directly: calling `get_similar_resources_for_incident`
+(the exact function backing the Similar Approved Runbooks panel API route)
+raised `NameError: name 'RUNBOOK_DISPLAY_SIMILARITY_THRESHOLD' is not
+defined`. This means the first version of this change, if deployed, would
+have made the original bug *worse*, not better:
+- `get_similar_resources_for_incident` has no try/except around it, so the
+  panel's backing API route would 500 instead of just returning an empty list.
+- `ensure_incident_for_alert/group` have no try/except either, but are
+  called from a try/except at the incident-sync-job layer, so the failure
+  would be caught there, logged, and silently abort incident creation/update
+  for that alert instead of crashing a request.
+- `get_similarity_context_for_alert/group` wrap everything in
+  `try/except Exception: ... return ""`, so this specific failure would have
+  been **silently swallowed**, just quietly degrading the pre-RCA prompt
+  context to empty on every single alert -- a regression with no visible
+  error at all.
+
+**Why 836/836 passing tests did not catch this**: grepped every test file
+referencing the 5 affected functions and confirmed all of them
+(`test_incident_sync_job.py`, `test_group_incident_sync_job.py`,
+`test_group_triage_service.py`, `test_triage_job.py`) mock the function out
+entirely (`patch.object(incident_sync_job, "ensure_incident_for_alert", ...)`)
+rather than executing its real body, and no existing test called
+`get_similar_resources_for_incident` or `get_similarity_context_for_alert/group`
+directly at all. This is a genuine, pre-existing coverage gap in the
+codebase (not introduced by this change) that happened to hide a bug this
+change did introduce.
+
+**Fix applied**: added `RUNBOOK_DISPLAY_SIMILARITY_THRESHOLD` to the Step 2
+import statement. Re-ran the exact reproduction script -- completes
+successfully. Also ran `pyflakes` (not installed in the project; added to
+the throwaway venv for this check only) across all 4 changed source files
+specifically to catch this class of mistake mechanically: zero undefined-name
+errors after the fix; the only two pre-existing flake findings
+(`ServiceDeploymentDBModel` unused import in `incident_intelligence.py`,
+`as module` unused import in `test_incident_intelligence.py`) were confirmed
+present in the pre-change `main` version too via a side-by-side pyflakes run,
+so both are out of scope here.
+
+**New regression tests added** (closing the coverage gap directly, not just
+patching the symptom):
+1. `test_get_similar_resources_for_incident_uses_display_threshold_without_crashing`
+   -- calls the real function with only `session.execute` faked; proves the
+   threshold constant resolves and the panel's backing call completes.
+2. `test_get_similarity_context_for_alert_uses_display_threshold_without_swallowing_error`
+   -- calls the real function with `embed_text` and `session.execute` faked;
+   asserts the actual non-empty JSON result (not just "no exception"), since
+   this path's broad except-and-swallow means a regression here produces no
+   crash, only a silently empty result.
+
+**Verified both tests actually catch the regression**: temporarily
+re-reverted the import fix, ran these two tests in isolation -- both failed
+with the exact `NameError` above. Restored the fix (byte-for-byte diff
+against the pre-revert file confirmed identical), reran -- both pass.
+
+**Final regression gate re-run after this fix**: full backend suite,
+**838 passed / 47 failed / 1 skipped** (two more passing than the earlier
+836, matching the two new tests above; same 47 pre-existing failing test IDs
+as every prior run in this document).
+
+No further issues found on this round. Steps 1-5 and 7 are now complete and
+verified against running code, not just plan review. Step 6 (demo-environment
+seeding and live verification of alerts 1/2/3) remains the one explicitly
+deferred, not-yet-executed item -- flagged again below, unchanged from
+Round 6's note.
+
 ## 8. Open questions for follow-up (explicitly out of scope here)
 
 1. Should `get_similarity_context_for_alert/group`'s pre-RCA prompt context

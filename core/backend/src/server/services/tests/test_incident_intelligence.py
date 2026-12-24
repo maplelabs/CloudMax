@@ -1,3 +1,4 @@
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -353,6 +354,82 @@ async def test_update_incident_rca_keeps_pre_rca_embedding_on_embed_failure(monk
 
     assert result.embedding == original_embedding
     assert result.root_cause_summary == "Connection pool exhausted"
+
+
+@pytest.mark.asyncio
+async def test_get_similar_resources_for_incident_uses_display_threshold_without_crashing():
+    """Regression test for a real NameError this migration introduced and this
+    same review caught: RUNBOOK_DISPLAY_SIMILARITY_THRESHOLD is referenced at 5
+    call sites in this module but, in the first version of this change, was
+    never imported from runbook_similarity -- every one of those call sites
+    (including this one, which backs the Similar Approved Runbooks panel
+    directly, with no try/except around it) would raise NameError at runtime.
+    No existing test caught it because every other test that exercises
+    ensure_incident_for_alert/group mocks those functions out entirely. This
+    test calls the real function body end-to-end (only session.execute and the
+    DB rows are faked) so a missing/renamed threshold import fails loudly here.
+    """
+    from src.server.services.incident_intelligence import get_similar_resources_for_incident
+
+    incident = SimpleNamespace(id=1, embedding=[0.1] * 1536)
+
+    # First execute() call is _similar_incidents' query, second is
+    # _similar_runbooks' (via find_runbook_matches) -- both return no rows,
+    # which is sufficient to prove the threshold constant resolves and the
+    # function completes without raising.
+    empty_result = MagicMock()
+    empty_result.all.return_value = []
+    session = SimpleNamespace(execute=AsyncMock(return_value=empty_result))
+
+    similar_incidents, similar_runbooks = await get_similar_resources_for_incident(
+        session, incident
+    )
+
+    assert similar_incidents == []
+    assert similar_runbooks == []
+
+
+@pytest.mark.asyncio
+async def test_get_similarity_context_for_alert_uses_display_threshold_without_swallowing_error(
+    monkeypatch,
+):
+    """Same NameError regression as above, but for the prompt-context path --
+    which wraps everything in try/except and silently returns "" on failure.
+    A missing-import regression here would NOT crash, it would just silently
+    degrade (every alert's prompt context goes empty) -- so this test asserts
+    the actual non-empty, correctly-populated JSON content, not just absence
+    of an exception, to make sure it would fail if the bug came back."""
+    from src.server.services.incident_intelligence import get_similarity_context_for_alert
+
+    alert = SimpleNamespace(id=9, alert_name="High memory usage", payload={})
+
+    async def fake_embed_text(value):
+        return [0.1] * 1536
+
+    monkeypatch.setattr(
+        "src.server.services.incident_intelligence.embed_text", fake_embed_text
+    )
+
+    runbook_row = SimpleNamespace(
+        Runbook=SimpleNamespace(id=3, title="Memory Runbook", content="Restart service"),
+        distance=0.1,
+    )
+    runbook_result = MagicMock()
+    runbook_result.all.return_value = [runbook_row]
+    incidents_result = MagicMock()
+    incidents_result.all.return_value = []
+
+    session = SimpleNamespace(
+        execute=AsyncMock(side_effect=[incidents_result, runbook_result]),
+        rollback=AsyncMock(),
+    )
+
+    context = await get_similarity_context_for_alert(session, alert)
+
+    assert context != ""
+    session.rollback.assert_not_called()
+    payload = json.loads(context)
+    assert payload["approved_runbooks"][0]["title"] == "Memory Runbook"
 
 
 @pytest.mark.asyncio
