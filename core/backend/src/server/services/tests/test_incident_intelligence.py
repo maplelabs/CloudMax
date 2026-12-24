@@ -1,3 +1,4 @@
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -6,11 +7,13 @@ from sqlalchemy.dialects import postgresql
 
 from src.server.models.api.enums import Status
 from src.server.services.incident_intelligence import (
+    StructuredRCA,
     _similar_incidents,
     _similar_runbooks,
     format_rca_for_display,
     format_structured_rca_as_markdown,
     parse_structured_rca,
+    update_incident_rca,
 )
 from src.server.services.runbook_generation import (
     _markdown_from_llm_response,
@@ -215,7 +218,9 @@ async def test_proposal_uses_eighty_percent_duplicate_threshold(
         content="Existing runbook",
     )
     result = MagicMock()
-    result.first.return_value = (candidate, 1 - similarity)
+    result.all.return_value = [
+        SimpleNamespace(Runbook=candidate, distance=1 - similarity)
+    ]
     session = SimpleNamespace(
         get=AsyncMock(return_value=incident),
         scalars=AsyncMock(return_value=[]),
@@ -256,6 +261,203 @@ async def test_similar_runbooks_returns_only_matches_at_or_above_eighty_percent(
 
     assert [match["id"] for match in matches] == [1, 2]
     assert [match["similarity_score"] for match in matches] == [0.81, 0.8]
+
+
+def test_similar_runbooks_match_dict_is_compatible_with_api_response_model():
+    """_similar_runbooks() now goes through the shared find_runbook_matches(),
+    whose dicts include a 'distance' key that the pre-refactor _similar_runbooks
+    never returned (see runbook_similarity.py). apis_v1/incidents.py builds
+    SimilarRunbookResponse(**item) directly from these dicts -- confirms the
+    extra key doesn't break that call (Pydantic v2's default `extra='ignore'`
+    silently drops it), since nothing else here exercises the real API model.
+    """
+    from src.server.models.api.incident_intelligence import SimilarRunbookResponse
+
+    match = {
+        "id": 1,
+        "title": "Runbook 1",
+        "content": "Runbook content",
+        "distance": 0.19,
+        "similarity_score": 0.81,
+    }
+
+    response = SimilarRunbookResponse(**match)
+
+    assert response.model_dump() == {
+        "id": 1,
+        "title": "Runbook 1",
+        "content": "Runbook content",
+        "similarity_score": 0.81,
+    }
+
+
+@pytest.mark.asyncio
+async def test_update_incident_rca_reembeds_with_richer_rca_text(monkeypatch):
+    """Fixes the 'sparse query' half of the similar-runbooks bug: once an RCA
+    exists, later similarity lookups must compare against the richer RCA text
+    (title + service + root cause + evidence), not the sparse pre-investigation
+    alert label the embedding was originally computed from."""
+    incident = SimpleNamespace(
+        id=1,
+        title="Database unavailable",
+        service_name="orders",
+        root_cause_summary=None,
+        evidence_collected=None,
+        confidence_level=None,
+        confidence_reasoning=None,
+        resolution_steps=None,
+        updated_at=None,
+        embedding=[0.0] * 1536,
+    )
+    session = SimpleNamespace(
+        get=AsyncMock(return_value=incident),
+        add=MagicMock(),
+    )
+    rca = StructuredRCA(
+        root_cause_summary="Connection pool exhausted",
+        evidence_collected=["Pool at capacity", "Timeouts spiked at 10:02"],
+        confidence_level="High",
+        confidence_reasoning="Logs directly show pool exhaustion",
+        resolution_steps=["Increase pool size"],
+    )
+
+    captured_text = {}
+
+    async def fake_embed_text(value):
+        captured_text["value"] = value
+        return [0.5] * 1536
+
+    monkeypatch.setattr(
+        "src.server.services.incident_intelligence.embed_text", fake_embed_text
+    )
+
+    result = await update_incident_rca(session, incident.id, rca)
+
+    assert result.embedding == [0.5] * 1536
+    assert "Database unavailable" in captured_text["value"]
+    assert "orders" in captured_text["value"]
+    assert "Connection pool exhausted" in captured_text["value"]
+    assert "Pool at capacity" in captured_text["value"]
+    assert "Timeouts spiked at 10:02" in captured_text["value"]
+
+
+@pytest.mark.asyncio
+async def test_update_incident_rca_keeps_pre_rca_embedding_on_embed_failure(monkeypatch):
+    """Best-effort, non-blocking re-embed: an embedding-provider failure during
+    the post-RCA re-embed must not fail update_incident_rca or wipe the
+    incident's existing embedding."""
+    original_embedding = [0.1] * 1536
+    incident = SimpleNamespace(
+        id=1,
+        title="Database unavailable",
+        service_name="orders",
+        root_cause_summary=None,
+        evidence_collected=None,
+        confidence_level=None,
+        confidence_reasoning=None,
+        resolution_steps=None,
+        updated_at=None,
+        embedding=original_embedding,
+    )
+    session = SimpleNamespace(
+        get=AsyncMock(return_value=incident),
+        add=MagicMock(),
+    )
+    rca = StructuredRCA(
+        root_cause_summary="Connection pool exhausted",
+        evidence_collected=["Pool at capacity"],
+        confidence_level="High",
+        confidence_reasoning="Logs directly show pool exhaustion",
+        resolution_steps=["Increase pool size"],
+    )
+
+    async def failing_embed_text(value):
+        raise RuntimeError("embedding provider down")
+
+    monkeypatch.setattr(
+        "src.server.services.incident_intelligence.embed_text", failing_embed_text
+    )
+
+    result = await update_incident_rca(session, incident.id, rca)
+
+    assert result.embedding == original_embedding
+    assert result.root_cause_summary == "Connection pool exhausted"
+
+
+@pytest.mark.asyncio
+async def test_get_similar_resources_for_incident_uses_display_threshold_without_crashing():
+    """Regression test for a real NameError this migration introduced and this
+    same review caught: RUNBOOK_DISPLAY_SIMILARITY_THRESHOLD is referenced at 5
+    call sites in this module but, in the first version of this change, was
+    never imported from runbook_similarity -- every one of those call sites
+    (including this one, which backs the Similar Approved Runbooks panel
+    directly, with no try/except around it) would raise NameError at runtime.
+    No existing test caught it because every other test that exercises
+    ensure_incident_for_alert/group mocks those functions out entirely. This
+    test calls the real function body end-to-end (only session.execute and the
+    DB rows are faked) so a missing/renamed threshold import fails loudly here.
+    """
+    from src.server.services.incident_intelligence import get_similar_resources_for_incident
+
+    incident = SimpleNamespace(id=1, embedding=[0.1] * 1536)
+
+    # First execute() call is _similar_incidents' query, second is
+    # _similar_runbooks' (via find_runbook_matches) -- both return no rows,
+    # which is sufficient to prove the threshold constant resolves and the
+    # function completes without raising.
+    empty_result = MagicMock()
+    empty_result.all.return_value = []
+    session = SimpleNamespace(execute=AsyncMock(return_value=empty_result))
+
+    similar_incidents, similar_runbooks = await get_similar_resources_for_incident(
+        session, incident
+    )
+
+    assert similar_incidents == []
+    assert similar_runbooks == []
+
+
+@pytest.mark.asyncio
+async def test_get_similarity_context_for_alert_uses_display_threshold_without_swallowing_error(
+    monkeypatch,
+):
+    """Same NameError regression as above, but for the prompt-context path --
+    which wraps everything in try/except and silently returns "" on failure.
+    A missing-import regression here would NOT crash, it would just silently
+    degrade (every alert's prompt context goes empty) -- so this test asserts
+    the actual non-empty, correctly-populated JSON content, not just absence
+    of an exception, to make sure it would fail if the bug came back."""
+    from src.server.services.incident_intelligence import get_similarity_context_for_alert
+
+    alert = SimpleNamespace(id=9, alert_name="High memory usage", payload={})
+
+    async def fake_embed_text(value):
+        return [0.1] * 1536
+
+    monkeypatch.setattr(
+        "src.server.services.incident_intelligence.embed_text", fake_embed_text
+    )
+
+    runbook_row = SimpleNamespace(
+        Runbook=SimpleNamespace(id=3, title="Memory Runbook", content="Restart service"),
+        distance=0.1,
+    )
+    runbook_result = MagicMock()
+    runbook_result.all.return_value = [runbook_row]
+    incidents_result = MagicMock()
+    incidents_result.all.return_value = []
+
+    session = SimpleNamespace(
+        execute=AsyncMock(side_effect=[incidents_result, runbook_result]),
+        rollback=AsyncMock(),
+    )
+
+    context = await get_similarity_context_for_alert(session, alert)
+
+    assert context != ""
+    session.rollback.assert_not_called()
+    payload = json.loads(context)
+    assert payload["approved_runbooks"][0]["title"] == "Memory Runbook"
 
 
 @pytest.mark.asyncio

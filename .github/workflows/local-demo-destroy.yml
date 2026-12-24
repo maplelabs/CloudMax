@@ -40,6 +40,7 @@ on:
           - thenisha
           - ravikumar
           - ritika
+          - amit
         default: siddhant
       wipe_volumes:
         description: "Also remove named volumes (Postgres/Elasticsearch/Grafana/etc. data) -- irreversible, next create starts from empty data."

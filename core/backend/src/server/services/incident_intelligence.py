@@ -21,10 +21,12 @@ from src.server.models.db import (
     TriageDBModel,
 )
 from src.server.models.api.enums import Status
+from src.server.services.runbook_similarity import (
+    RUNBOOK_DISPLAY_SIMILARITY_THRESHOLD,
+    RUNBOOK_DUPLICATE_MERGE_THRESHOLD,
+    find_runbook_matches,
+)
 from src.server.utilities.embedding_manager import get_embedding_manager_async
-
-
-RUNBOOK_SIMILARITY_THRESHOLD = 0.8
 
 logger = logging.getLogger(__name__)
 
@@ -228,29 +230,11 @@ async def _similar_runbooks(
     embedding: list[float],
     *,
     limit: int = 3,
-    minimum_similarity: float = RUNBOOK_SIMILARITY_THRESHOLD,
+    minimum_similarity: float = RUNBOOK_DUPLICATE_MERGE_THRESHOLD,
 ) -> list[dict]:
-    distance = RunbookDBModel.embedding.cosine_distance(embedding)
-    stmt = (
-        select(RunbookDBModel, distance.label("distance"))
-        .where(
-            RunbookDBModel.is_active.is_(True),
-            RunbookDBModel.needs_review.is_(False),
-            RunbookDBModel.embedding.is_not(None),
-        )
-        .order_by(distance)
-        .limit(limit)
+    matches = await find_runbook_matches(
+        session, embedding, limit=limit, require_approved=True
     )
-    rows = (await session.execute(stmt)).all()
-    matches = [
-        {
-            "id": row.Runbook.id,
-            "title": row.Runbook.title,
-            "content": row.Runbook.content,
-            "similarity_score": max(0.0, min(1.0, 1.0 - float(row.distance))),
-        }
-        for row in rows
-    ]
     return [
         match for match in matches
         if match["similarity_score"] >= minimum_similarity
@@ -276,7 +260,9 @@ async def get_similarity_context_for_alert(session: AsyncSession, alert: AlertDB
         title = (alert.alert_name or f"Alert {alert.id}")[:500]
         embedding = await embed_text(f"{title}\nService: {service_name}\n{error_logs}")
         similar_incidents = await _similar_incidents(session, embedding)
-        similar_runbooks = await _similar_runbooks(session, embedding)
+        similar_runbooks = await _similar_runbooks(
+            session, embedding, minimum_similarity=RUNBOOK_DISPLAY_SIMILARITY_THRESHOLD
+        )
         return structured_rca_prompt_context(similar_incidents, similar_runbooks)
     except Exception:
         logger.exception(
@@ -304,7 +290,9 @@ async def get_similarity_context_for_group(
         title = group.group_name[:500]
         embedding = await embed_text(f"{title}\nService: {service_name}\n{error_logs}")
         similar_incidents = await _similar_incidents(session, embedding)
-        similar_runbooks = await _similar_runbooks(session, embedding)
+        similar_runbooks = await _similar_runbooks(
+            session, embedding, minimum_similarity=RUNBOOK_DISPLAY_SIMILARITY_THRESHOLD
+        )
         return structured_rca_prompt_context(similar_incidents, similar_runbooks)
     except Exception:
         logger.exception(
@@ -381,7 +369,9 @@ async def ensure_incident_for_alert(
     similar_incidents = await _similar_incidents(
         session, embedding, exclude_incident_id=incident.id
     )
-    similar_runbooks = await _similar_runbooks(session, embedding)
+    similar_runbooks = await _similar_runbooks(
+        session, embedding, minimum_similarity=RUNBOOK_DISPLAY_SIMILARITY_THRESHOLD
+    )
     return incident, similar_incidents, similar_runbooks
 
 
@@ -453,7 +443,9 @@ async def ensure_incident_for_group(
     similar_incidents = await _similar_incidents(
         session, embedding, exclude_incident_id=incident.id
     )
-    similar_runbooks = await _similar_runbooks(session, embedding)
+    similar_runbooks = await _similar_runbooks(
+        session, embedding, minimum_similarity=RUNBOOK_DISPLAY_SIMILARITY_THRESHOLD
+    )
     return incident, similar_incidents, similar_runbooks
 
 
@@ -467,7 +459,9 @@ async def get_similar_resources_for_incident(
         await _similar_incidents(
             session, embedding, exclude_incident_id=incident.id
         ),
-        await _similar_runbooks(session, embedding),
+        await _similar_runbooks(
+            session, embedding, minimum_similarity=RUNBOOK_DISPLAY_SIMILARITY_THRESHOLD
+        ),
     )
 
 
@@ -510,6 +504,25 @@ async def update_incident_rca(
     incident.confidence_reasoning = rca.confidence_reasoning
     incident.resolution_steps = rca.resolution_steps
     incident.updated_at = datetime.now(timezone.utc)
+
+    # Re-embed with the now-available RCA text so later similarity lookups
+    # (Similar Approved Runbooks panel, Similar Incidents) compare like-for-like
+    # against runbook/incident content instead of the sparse pre-investigation
+    # alert label the embedding was originally computed from. Best-effort,
+    # non-blocking -- an embedding-provider hiccup here must never fail
+    # incident-sync or leave incident_intelligence_status stuck.
+    try:
+        rca_text = (
+            f"{incident.title}\nService: {incident.service_name}\n"
+            f"{rca.root_cause_summary}\n" + "\n".join(rca.evidence_collected)
+        )
+        incident.embedding = await embed_text(rca_text)
+    except Exception:
+        logger.exception(
+            f"incident_id={incident.id} -> Failed to refresh embedding after RCA; "
+            "keeping pre-RCA embedding"
+        )
+
     session.add(
         IncidentTimelineEventDBModel(
             incident_id=incident.id,

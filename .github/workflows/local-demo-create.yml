@@ -71,6 +71,7 @@ on:
           - thenisha
           - ravikumar
           - ritika
+          - amit
         default: siddhant
       deploy_hotel_reservation_app:
         description: "Also deploy the hotel-reservation-application target app alongside CloudMax, networked so both stacks can reach each other."
