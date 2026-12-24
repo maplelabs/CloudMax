@@ -12,6 +12,7 @@ real DB, embedding, or LLM calls.
 """
 
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -62,13 +63,19 @@ class _FakeResult:
     def fetchall(self):
         return self._rows
 
+    def all(self):
+        return self._rows
 
-class _FakeRow:
-    def __init__(self, id, title, content, distance):
-        self.id = id
-        self.title = title
-        self.content = content
-        self.distance = distance
+
+def _FakeRow(id, title, content, distance):
+    """Build a row shaped like a real SQLAlchemy Row from
+    select(RunbookDBModel, distance.label("distance")) -- i.e. accessible via
+    row.Runbook.id/.title/.content and row.distance -- matching what
+    find_runbook_matches() reads internally."""
+    return SimpleNamespace(
+        Runbook=SimpleNamespace(id=id, title=title, content=content),
+        distance=distance,
+    )
 
 
 @pytest.mark.asyncio
@@ -117,6 +124,44 @@ class TestSearchInKnowledgeBaseAsync:
         )
         assert "Memory Runbook" in result
         assert "Investigate memory usage" in result
+
+    async def test_calls_find_runbook_matches_with_require_approved_false(self):
+        """This tool must keep considering drafts/flagged (needs_review=True)
+        runbooks as LLM-judged context, not just approved ones -- confirms the
+        migration to the shared find_runbook_matches() didn't silently narrow
+        the search to require_approved=True (today's/pre-migration behavior)."""
+        mock_embedding_model = MagicMock()
+        mock_embedding_model.aembed_query = AsyncMock(return_value=[0.1, 0.2, 0.3])
+        mock_embedding_manager = MagicMock()
+        mock_embedding_manager.get_embedding_model.return_value = mock_embedding_model
+
+        mock_llm = MagicMock()
+        mock_llm.invoke.return_value = MagicMock(content="[]")
+
+        mock_db = AsyncMock()
+
+        @asynccontextmanager
+        async def fake_async_db_session():
+            yield mock_db
+
+        fake_find_matches = AsyncMock(return_value=[])
+        with patch(
+            "src.triage.agent_tools.knowledge_rag.get_embedding_manager_async",
+            AsyncMock(return_value=mock_embedding_manager),
+        ), patch(
+            "src.triage.agent_tools.knowledge_rag.async_db_session",
+            fake_async_db_session,
+        ), patch(
+            "src.server.services.runbook_similarity.find_runbook_matches",
+            fake_find_matches,
+        ), patch(
+            "src.triage.agent_tools.knowledge_rag.get_secondary_llm_async",
+            AsyncMock(return_value=mock_llm),
+        ):
+            await search_in_knowledge_base_async("why is memory high?")
+
+        fake_find_matches.assert_awaited_once()
+        assert fake_find_matches.await_args.kwargs["require_approved"] is False
 
     async def test_llm_error_returns_error_message(self):
         mock_embedding_model = MagicMock()

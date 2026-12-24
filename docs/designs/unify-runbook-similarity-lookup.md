@@ -713,11 +713,85 @@ source instead of re-reading the design's own prior summary of it
 ### Round 6 findings
 None found on this pass (re-read §4–§5 against the corrected Step 3/4 text
 for internal consistency). Given Round 4's premature "converged" claim was
-wrong, this design review now moves to actual implementation + test
-execution (per the user's "functionality works as expected" requirement,
-which cannot be verified by document review alone) rather than declaring
-further paper-review rounds. Steps 1–7 are implemented next, with the real
-pytest baseline above as the regression gate.
+wrong, this design review moved to actual implementation + test execution
+(per the user's "functionality works as expected" requirement, which cannot
+be verified by document review alone) rather than declaring further
+paper-review rounds.
+
+### Implementation + regression results (Steps 1–5, 7)
+All of Steps 1–5 were implemented on this branch and verified against a real
+pytest run (working venv built from `py_requirements.txt`), not predicted:
+
+- **Step 1** (`runbook_similarity.py` + its own 4 new unit tests): all pass.
+  One test-authoring issue caught and fixed during writing (not before): the
+  require_approved=False/True tests initially asserted `is_active`/
+  `needs_review` absence/presence against the *whole* compiled statement,
+  which is a false positive because `select(RunbookDBModel, ...)` always
+  includes every mapped column in the SELECT list regardless of filters
+  (the exact pitfall `_similar_incidents`'s own existing test already
+  comments on) — fixed by restricting the assertion to the WHERE clause,
+  mirroring that existing test's technique.
+- **Step 2** (`_similar_runbooks` delegation): ran the pinned
+  `test_similar_runbooks_returns_only_matches_at_or_above_eighty_percent`
+  test genuinely unmodified — passed.
+- **Step 3** (`runbook_generation.py` dedup check): implemented the dict-based
+  rewrite exactly as §4.2.1 specified, updated
+  `test_proposal_uses_eighty_percent_duplicate_threshold`'s mock to the
+  `SimpleNamespace(Runbook=candidate, distance=...)` shape identified in
+  Round 5 — passed both boundary cases (0.8/0.7999). The two "no match"
+  tests using `result.first.return_value = None`
+  (`test_create_runbook_proposal_guard_does_not_require_resolution`,
+  `TestRunbookPromptRemediationSections`) were left genuinely unmodified and
+  passed, confirming the `MagicMock().all()`-default-empty-iteration
+  reasoning from Round 5 empirically, not just in theory.
+- **Step 4** (`knowledge_rag.py` agent tool): implemented both fixes
+  identified in Round 5 (`_FakeResult.all()` added; `_FakeRow` rebuilt to
+  return the nested `Runbook`/`distance` shape via a thin factory function so
+  every existing flat-argument call site, e.g. `_FakeRow(1, "T", "C", 0.1)`,
+  needed zero changes). Added the planned `require_approved=False` regression
+  test, implemented by patching `find_runbook_matches` directly and
+  asserting the call's `require_approved` kwarg, since the DB-level mock in
+  this test file bypasses real SQL filtering entirely and can't observe the
+  filter any other way. All 16 tests (15 existing + 1 new) pass.
+- **Step 5** (RCA re-embedding in `update_incident_rca`): no existing unit
+  test covered this function directly (confirmed via grep — only the two
+  sync-job tests reference it, and both mock it out entirely, so they're
+  unaffected). Added two new tests: one asserting the re-embed text contains
+  title/service/root-cause/evidence and that `incident.embedding` is
+  overwritten with the new vector, and one asserting a failing `embed_text`
+  leaves the pre-RCA embedding in place and still returns successfully
+  (the best-effort/non-blocking requirement from §4.3). Both pass.
+- **Step 7** (regression gate): ran the full backend suite
+  (`pytest src/`) on this branch: **47 failed, 836 passed, 1 skipped**. Then
+  stashed every change from this branch (including the two new files) and
+  ran the exact same full suite against unmodified `main`: **47 failed, 829
+  passed, 1 skipped** — the identical 47 failing test IDs in both runs
+  (`test_alert_grouping_service.py::test_process_empty_batch`,
+  `test_webhooks.py` (13), `test_config.py` (4), `test_runbooks.py` (13),
+  `test_stats_duplicate_fix.py`, `test_alert_create.py` (7),
+  `test_fault_ledger.py`, `test_knowledge_base.py`,
+  `test_remediation_steps.py` (2), `test_auth_utils.py`), matching the
+  project board's existing "Pre-existing test failure" cards for
+  `test_webhooks.py`, `test_config.py`, `test_runbooks.py`,
+  `test_stats_duplicate_fix.py`, and `test_alert_grouping_service.py`. The
+  +7 pass-count difference (836 vs 829) is exactly the 7 new tests added by
+  this change (4 in `test_runbook_similarity.py`, 1 in
+  `test_knowledge_rag.py`, 2 in `test_incident_intelligence.py`). **This
+  change introduces zero new test failures and fixes none of the
+  pre-existing ones** (out of scope here, already tracked separately on the
+  project board).
+
+**Functionality**: the fix for alerts 1/2/3 (empty "Similar Approved
+  Runbooks" panel) depends on two things working together that are now both
+  implemented and unit-tested: (a) `_similar_runbooks` now returns matches
+  down to 0.60 similarity instead of 0.80 (Step 2, tested), and (b) incidents
+  re-embed with RCA-rich text instead of the sparse pre-investigation label
+  once an RCA exists (Step 5, tested). End-to-end confirmation against the
+  live demo environment (re-running the three actual alert URLs) is still
+  pending — that requires Step 6 (seeding the demo VM with these code
+  changes), which has not been executed in this session; flagged as the
+  remaining open item before this branch is considered demo-verified, not a
+  gap in the unit-level verification above.
 
 ## 8. Open questions for follow-up (explicitly out of scope here)
 

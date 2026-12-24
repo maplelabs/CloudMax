@@ -6,11 +6,13 @@ from sqlalchemy.dialects import postgresql
 
 from src.server.models.api.enums import Status
 from src.server.services.incident_intelligence import (
+    StructuredRCA,
     _similar_incidents,
     _similar_runbooks,
     format_rca_for_display,
     format_structured_rca_as_markdown,
     parse_structured_rca,
+    update_incident_rca,
 )
 from src.server.services.runbook_generation import (
     _markdown_from_llm_response,
@@ -215,7 +217,9 @@ async def test_proposal_uses_eighty_percent_duplicate_threshold(
         content="Existing runbook",
     )
     result = MagicMock()
-    result.first.return_value = (candidate, 1 - similarity)
+    result.all.return_value = [
+        SimpleNamespace(Runbook=candidate, distance=1 - similarity)
+    ]
     session = SimpleNamespace(
         get=AsyncMock(return_value=incident),
         scalars=AsyncMock(return_value=[]),
@@ -256,6 +260,99 @@ async def test_similar_runbooks_returns_only_matches_at_or_above_eighty_percent(
 
     assert [match["id"] for match in matches] == [1, 2]
     assert [match["similarity_score"] for match in matches] == [0.81, 0.8]
+
+
+@pytest.mark.asyncio
+async def test_update_incident_rca_reembeds_with_richer_rca_text(monkeypatch):
+    """Fixes the 'sparse query' half of the similar-runbooks bug: once an RCA
+    exists, later similarity lookups must compare against the richer RCA text
+    (title + service + root cause + evidence), not the sparse pre-investigation
+    alert label the embedding was originally computed from."""
+    incident = SimpleNamespace(
+        id=1,
+        title="Database unavailable",
+        service_name="orders",
+        root_cause_summary=None,
+        evidence_collected=None,
+        confidence_level=None,
+        confidence_reasoning=None,
+        resolution_steps=None,
+        updated_at=None,
+        embedding=[0.0] * 1536,
+    )
+    session = SimpleNamespace(
+        get=AsyncMock(return_value=incident),
+        add=MagicMock(),
+    )
+    rca = StructuredRCA(
+        root_cause_summary="Connection pool exhausted",
+        evidence_collected=["Pool at capacity", "Timeouts spiked at 10:02"],
+        confidence_level="High",
+        confidence_reasoning="Logs directly show pool exhaustion",
+        resolution_steps=["Increase pool size"],
+    )
+
+    captured_text = {}
+
+    async def fake_embed_text(value):
+        captured_text["value"] = value
+        return [0.5] * 1536
+
+    monkeypatch.setattr(
+        "src.server.services.incident_intelligence.embed_text", fake_embed_text
+    )
+
+    result = await update_incident_rca(session, incident.id, rca)
+
+    assert result.embedding == [0.5] * 1536
+    assert "Database unavailable" in captured_text["value"]
+    assert "orders" in captured_text["value"]
+    assert "Connection pool exhausted" in captured_text["value"]
+    assert "Pool at capacity" in captured_text["value"]
+    assert "Timeouts spiked at 10:02" in captured_text["value"]
+
+
+@pytest.mark.asyncio
+async def test_update_incident_rca_keeps_pre_rca_embedding_on_embed_failure(monkeypatch):
+    """Best-effort, non-blocking re-embed: an embedding-provider failure during
+    the post-RCA re-embed must not fail update_incident_rca or wipe the
+    incident's existing embedding."""
+    original_embedding = [0.1] * 1536
+    incident = SimpleNamespace(
+        id=1,
+        title="Database unavailable",
+        service_name="orders",
+        root_cause_summary=None,
+        evidence_collected=None,
+        confidence_level=None,
+        confidence_reasoning=None,
+        resolution_steps=None,
+        updated_at=None,
+        embedding=original_embedding,
+    )
+    session = SimpleNamespace(
+        get=AsyncMock(return_value=incident),
+        add=MagicMock(),
+    )
+    rca = StructuredRCA(
+        root_cause_summary="Connection pool exhausted",
+        evidence_collected=["Pool at capacity"],
+        confidence_level="High",
+        confidence_reasoning="Logs directly show pool exhaustion",
+        resolution_steps=["Increase pool size"],
+    )
+
+    async def failing_embed_text(value):
+        raise RuntimeError("embedding provider down")
+
+    monkeypatch.setattr(
+        "src.server.services.incident_intelligence.embed_text", failing_embed_text
+    )
+
+    result = await update_incident_rca(session, incident.id, rca)
+
+    assert result.embedding == original_embedding
+    assert result.root_cause_summary == "Connection pool exhausted"
 
 
 @pytest.mark.asyncio

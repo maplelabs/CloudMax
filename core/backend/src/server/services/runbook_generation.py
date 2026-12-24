@@ -57,14 +57,16 @@ async def create_runbook_proposal_from_incident(
     from src.server.models.db import (
         IncidentDBModel,
         IncidentTimelineEventDBModel,
-        RunbookDBModel,
         RunbookProposalDBModel,
         RunbookVersionDBModel,
     )
     from src.server.services.incident_intelligence import (
-        RUNBOOK_SIMILARITY_THRESHOLD,
         embed_text,
         get_approved_remediation_steps,
+    )
+    from src.server.services.runbook_similarity import (
+        RUNBOOK_DUPLICATE_MERGE_THRESHOLD,
+        find_runbook_matches,
     )
     from src.server.utilities.llm_manager import get_llm_async
 
@@ -140,27 +142,15 @@ Incident timeline: {json.dumps(timeline, ensure_ascii=False, default=str)}
     )
     query_embedding = await embed_text(problem_summary)
 
-    distance = RunbookDBModel.embedding.cosine_distance(query_embedding)
-    match = (
-        await session.execute(
-            select(RunbookDBModel, distance.label("distance"))
-            .where(
-                RunbookDBModel.is_active.is_(True),
-                RunbookDBModel.needs_review.is_(False),
-                RunbookDBModel.embedding.is_not(None),
-            )
-            .order_by(distance)
-            .limit(1)
-        )
-    ).first()
+    matches = await find_runbook_matches(
+        session, query_embedding, limit=1, require_approved=True
+    )
+    best = matches[0] if matches else None
 
     target = None
-    similarity = None
-    if match is not None:
-        candidate, distance_value = match
-        similarity = max(0.0, min(1.0, 1.0 - float(distance_value)))
-        if similarity >= RUNBOOK_SIMILARITY_THRESHOLD:
-            target = candidate
+    similarity = best["similarity_score"] if best is not None else None
+    if best is not None and similarity >= RUNBOOK_DUPLICATE_MERGE_THRESHOLD:
+        target = best
 
     base_version_number = None
     previous_content = None
@@ -168,25 +158,25 @@ Incident timeline: {json.dumps(timeline, ensure_ascii=False, default=str)}
     if target is not None:
         base_version_number = await session.scalar(
             select(func.max(RunbookVersionDBModel.version_number)).where(
-                RunbookVersionDBModel.runbook_id == target.id
+                RunbookVersionDBModel.runbook_id == target["id"]
             )
         )
-        previous_content = target.content
+        previous_content = target["content"]
         content_diff = "".join(
             difflib.unified_diff(
-                target.content.splitlines(keepends=True),
+                target["content"].splitlines(keepends=True),
                 markdown.splitlines(keepends=True),
-                fromfile=f"{target.title} (current)",
+                fromfile=f"{target['title']} (current)",
                 tofile=f"{incident.title} (proposed)",
             )
         )
 
     proposal = RunbookProposalDBModel(
         proposal_type="UPDATE" if target is not None else "NEW",
-        runbook_id=target.id if target is not None else None,
+        runbook_id=target["id"] if target is not None else None,
         source_incident_id=incident.id,
         proposed_title=(
-            target.title if target is not None else f"{incident.title[:240]} Runbook"
+            target["title"] if target is not None else f"{incident.title[:240]} Runbook"
         ),
         problem_summary=problem_summary,
         proposed_content=markdown,

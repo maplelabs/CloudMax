@@ -10,10 +10,8 @@ import logging
 
 from langchain_core.documents import Document
 from langchain_core.tools import tool
-from sqlalchemy import select
 
 from src.server.apis_v1.dependencies import async_db_session
-from src.server.models.db import RunbookDBModel
 from src.server.utilities.embedding_manager import get_embedding_manager_async
 from src.server.utilities.llm_manager import get_secondary_llm_async
 
@@ -131,37 +129,30 @@ async def search_in_knowledge_base_async(query: str) -> str:
 
         # Step 2: Search database using pgvector
         from src.alert_grouping.services import KNOWLEDGE_BASE_MAX_DOCUMENTS, KNOWLEDGE_BASE_MIN_SIMILARITY
-
-        sql_query = select(
-            RunbookDBModel.id,
-            RunbookDBModel.title,
-            RunbookDBModel.content,
-            RunbookDBModel.embedding.cosine_distance(query_embedding_list).label('distance')
-        ).where(
-            RunbookDBModel.embedding.is_not(None),
-            RunbookDBModel.embedding.cosine_distance(query_embedding_list) <= (1.0 - KNOWLEDGE_BASE_MIN_SIMILARITY)
-        ).order_by(
-            RunbookDBModel.embedding.cosine_distance(query_embedding_list)
-        ).limit(
-            KNOWLEDGE_BASE_MAX_DOCUMENTS
-        )
+        from src.server.services.runbook_similarity import find_runbook_matches
 
         async with async_db_session() as db:
-            result = await db.execute(sql_query)
-            rows = result.fetchall()
+            matches = await find_runbook_matches(
+                db,
+                query_embedding_list,
+                limit=KNOWLEDGE_BASE_MAX_DOCUMENTS,
+                require_approved=False,
+            )
 
             # Convert to LangChain Document format
             documents = []
-            for row in rows:
-                distance = float(row.distance)
-                similarity_score = max(0.0, 1.0 - distance) if distance is not None else 0.0
+            for match in matches:
+                similarity_score = match["similarity_score"]
+                if similarity_score < KNOWLEDGE_BASE_MIN_SIMILARITY:
+                    continue
+                distance = match["distance"]
 
                 doc = Document(
-                    page_content=row.content,
+                    page_content=match["content"],
                     metadata={
-                        "source": f"runbook:{row.id}",
-                        "title": row.title,
-                        "runbook_id": str(row.id),
+                        "source": f"runbook:{match['id']}",
+                        "title": match["title"],
+                        "runbook_id": str(match["id"]),
                         "distance": distance,
                         "similarity_score": similarity_score,
                         "relevance": "high" if similarity_score > 0.8 else "medium" if similarity_score > 0.6 else "low"
