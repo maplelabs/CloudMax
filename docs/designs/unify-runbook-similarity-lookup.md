@@ -1010,6 +1010,52 @@ Full suite re-run: **845 passed / 47 pre-existing failed (same IDs) / 1
 pre-existing skipped** -- the +1 over Round 10's 844 is this new test; zero
 regressions.
 
+### Round 12 -- added the one test that actually reproduces the original bug end-to-end
+Stepping back from individual-function verification (Rounds 9-11), this round
+asked: across all 11 prior rounds, is there a single test that reproduces the
+*actual reported symptom* -- the "Similar Approved Runbooks" panel returning
+empty for alerts 1/2/3 despite a matching approved runbook existing -- and
+proves this design fixes it, end-to-end, against a real database? There was
+not. Every test so far verified one piece in isolation
+(`find_runbook_matches()`'s SQL, `update_incident_rca()`'s persistence, the
+KB tool's post-filter) with mocks or synthetic fixtures for the other pieces.
+
+Traced the exact function the panel API route
+(`apis_v1/incidents.py::_response_for_incident`) calls --
+`get_similar_resources_for_incident()` -- and added
+`test_similar_approved_runbooks_panel_e2e.py`, which:
+1. Seeds a real `incidents` row with a sparse, "far" embedding (standing in
+   for the sparse pre-RCA alert-label embedding that caused the original bug)
+   and a real approved `runbooks` row with a different embedding.
+2. Calls the *exact* panel function and asserts it finds **nothing** --
+   reproducing the original bug as a failing-if-not-fixed assertion, not just
+   asserted from prose.
+3. Runs the real `update_incident_rca()` re-embed (Step 5 of this design)
+   with only the embedding provider mocked.
+4. Re-reads the incident from a **fresh session** (mirroring a new API
+   request, not reusing the same identity map) and calls the exact panel
+   function again, asserting it **now finds** the approved runbook above the
+   0.60 display threshold.
+
+One subtlety required care while authoring this: Round 9 already established
+that differently-scaled constant vectors point in the *same* direction
+(cosine similarity 1.0, not "far apart"), so the sparse/rich/runbook
+embeddings cannot be chosen as different-magnitude constants -- they must be
+genuinely different directions. Verified by hand (`cos(A,B) = 0.0` computed
+directly) before writing the test: direction A (alternating +1/-1) is used
+for both the runbook and the post-fix re-embed (so they coincide, similarity
+1.0), and direction B (a block pattern, mathematically orthogonal to A) is
+used for the pre-fix sparse embedding (similarity 0.0, i.e. genuinely absent
+from the 0.60-threshold result set).
+
+Passes. This is the single test that most directly answers "does this design
+actually fix the reported bug" rather than "does each piece individually
+behave as documented."
+
+Full suite re-run: **846 passed / 47 pre-existing failed (same IDs) / 1
+pre-existing skipped** -- the +1 over Round 11's 845 is this new test; zero
+regressions.
+
 ## 8. Open questions for follow-up (explicitly out of scope here)
 
 1. Should `get_similarity_context_for_alert/group`'s pre-RCA prompt context
