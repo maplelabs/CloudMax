@@ -374,20 +374,51 @@ All on branch `feature/unify-runbook-similarity-lookup`.
   imports `embed_text`/`get_approved_remediation_steps` today —
   function-local, not module-level — to match this file's existing deferred-import
   convention rather than introducing a new style.
-- **Test impact (mechanical, not behavioral):**
-  `test_proposal_uses_eighty_percent_duplicate_threshold` currently mocks
-  `result.first.return_value = (candidate, 1 - similarity)` because today's
-  code calls `.first()` on a 1-row-limited query. `find_runbook_matches`
-  calls `.all()` (shared code path with the other two call sites), so this
-  test's mock must change to
-  `result.all.return_value = [(candidate, 1 - similarity)]`. The test's
-  actual assertion (`proposal.proposal_type == expected_type` at the 0.8 /
-  0.7999 boundary) is unchanged — only the mock's method name and return
-  shape change to match the new call. Re-run this test (updated) plus the
-  other `create_runbook_proposal_*` tests (expected unmodified — they mock
-  `session.execute`/`session.get` at a higher level and don't depend on
-  `.first()` vs `.all()`) to confirm the threshold boundary behavior is
-  preserved exactly.
+- **Test impact (mechanical, not behavioral) — verified against the actual
+  test, not assumed:** `test_proposal_uses_eighty_percent_duplicate_threshold`
+  currently mocks `result.first.return_value = (candidate, 1 - similarity)`,
+  a **plain 2-tuple**, because today's code destructures it positionally
+  (`candidate, distance_value = match`) and never touches a `.Runbook`
+  attribute. `find_runbook_matches()` internally accesses `row.Runbook.id` /
+  `row.Runbook.title` / `row.Runbook.content` / `row.distance` (named
+  attributes, matching a real SQLAlchemy `Row` from
+  `select(RunbookDBModel, distance.label("distance"))` — the ORM class is
+  named `Runbook`, confirmed in `models/db/runbook.py` and
+  `models/db/__init__.py`'s `from .runbook import Runbook as RunbookDBModel`,
+  so SQLAlchemy's auto-generated Row attribute really is `.Runbook`, not
+  `.RunbookDBModel`). A **plain tuple has no `.Runbook` attribute**, so
+  simply changing `result.first.return_value` to
+  `result.all.return_value = [(candidate, 1 - similarity)]` (same tuple
+  shape) would raise `AttributeError: 'tuple' object has no attribute
+  'Runbook'` inside `find_runbook_matches()` the moment this test runs —
+  this was wrong in an earlier draft of this plan and is corrected here.
+  The mock must instead change to the same nested shape
+  `test_similar_runbooks_returns_only_matches_at_or_above_eighty_percent`
+  already uses:
+  `result.all.return_value = [SimpleNamespace(Runbook=candidate, distance=1 - similarity)]`.
+  This is a strictly mechanical mock-shape change — the test's actual
+  assertion (`proposal.proposal_type == expected_type` at the 0.8 / 0.7999
+  boundary) is unchanged, and the unification now makes this test's mock
+  shape consistent with the other two call sites' tests instead of being a
+  one-off. Re-run this test (updated) plus the two other tests that exercise
+  `create_runbook_proposal_from_incident` with a "no similar runbook" setup
+  (`test_create_runbook_proposal_guard_does_not_require_resolution` and
+  `TestRunbookPromptRemediationSections._session_for`) — both set
+  `result = MagicMock(); result.first.return_value = None` and are expected
+  to keep passing **unmodified**, but for a subtle reason worth spelling out
+  so a future reader doesn't "fix" them incorrectly: once the code calls
+  `result.all()` instead of `result.first()`, `result.first.return_value`
+  becomes dead/unread, but an unconfigured `MagicMock().all()` call returns
+  another auto-generated `MagicMock`, and **`MagicMock`'s default `__iter__`
+  yields zero items** (verified empirically:
+  `for row in MagicMock().all(): ...` loops zero times with no explicit
+  configuration) — so `find_runbook_matches` still resolves to an empty
+  match list, same end behavior (`NEW` proposal, no `target`) as today, but
+  because of this default, not because `result.first.return_value = None`
+  does anything anymore. No edit is required for these two tests, but
+  leaving the now-inert `result.first.return_value = None` line in place
+  (rather than deleting it) is a deliberate choice to keep this step's diff
+  minimal; removing the dead line is a fine follow-up, out of scope here.
 - Confirmed (§4.1 cross-check with the active `feature/duplicate_runbook`
   branch): that branch adds a separate, **lexical/keyword-based** duplicate
   check for manually-uploaded runbook drafts (`compute_runbook_similarity`,
@@ -405,21 +436,42 @@ All on branch `feature/unify-runbook-similarity-lookup`.
   require_approved=False)`, then build `Document`s only from matches with
   `similarity_score >= KNOWLEDGE_BASE_MIN_SIMILARITY` (see §4.2.2 for why
   this is equivalent to today's SQL-side filter).
-- **Test impact (mechanical, not behavioral):** `test_knowledge_rag.py`'s
-  `TestSearchInKnowledgeBaseAsync` and `TestRecordInvestigationUsage`
-  classes mock `mock_db.execute` to return `_FakeResult(rows)` where
-  `_FakeRow` exposes flat attributes (`row.id`, `row.title`, `row.content`,
-  `row.distance`) matching today's column-only `select(...)`. Once the query
-  moves into `find_runbook_matches` (full-entity `select(RunbookDBModel,
-  distance)`), the row shape becomes `row.Runbook.id` /
-  `row.Runbook.title` / `row.Runbook.content` / `row.distance` — the same
-  nested shape `test_incident_intelligence.py` already uses via
-  `SimpleNamespace(Runbook=SimpleNamespace(...), distance=...)`. Update
-  `_FakeRow` (or replace it with the same `SimpleNamespace` pattern) in both
-  test classes accordingly; the tests' actual assertions (fallback message
-  text, "Memory Runbook" appearing in formatted output, usage-tracking call
-  counts) are unchanged. `TestParseLlmResponse` and `TestFormatSelectedRunbooks`
-  (pure helpers, no DB) are genuinely unaffected and stay unmodified.
+- Today's `knowledge_rag.py` keeps its own `doc.metadata["relevance"]`
+  bucketing (`"high"`/`"medium"`/`"low"` from `similarity_score`) — this
+  logic is specific to this tool's LangChain `Document` format and stays in
+  `knowledge_rag.py`, it does not move into the shared module.
+- **Test impact (verified against the actual test helpers, not assumed) —
+  two independent breakages, not one:**
+  1. **Method name:** `test_knowledge_rag.py`'s `_FakeResult` class (used by
+     both `TestSearchInKnowledgeBaseAsync` and `TestRecordInvestigationUsage`)
+     only implements `fetchall(self)`, because today's production code calls
+     `result.fetchall()` (confirmed: `knowledge_rag.py` line ~151,
+     `rows = result.fetchall()`). `find_runbook_matches()` calls `.all()`
+     (shared with the other two call sites). SQLAlchemy's real `Result`
+     object supports both as equivalent methods, but the **test double**
+     does not define `.all()` at all, so calling it would raise
+     `AttributeError: '_FakeResult' object has no attribute 'all'`. Add an
+     `all(self): return self._rows` method to `_FakeResult` (or rename
+     `fetchall` → `all`; adding is safer since nothing else in this file
+     calls `.fetchall()` directly, confirmed by grep, but keeping both names
+     costs nothing and avoids hunting for stray callers).
+  2. **Row shape:** `_FakeRow` exposes flat attributes (`row.id`,
+     `row.title`, `row.content`, `row.distance`), matching today's
+     column-only `select(RunbookDBModel.id, .title, .content, distance)`.
+     Once the query moves into `find_runbook_matches` (full-entity
+     `select(RunbookDBModel, distance)`), the row shape becomes
+     `row.Runbook.id` / `row.Runbook.title` / `row.Runbook.content` /
+     `row.distance` — the same nested shape
+     `test_similar_runbooks_returns_only_matches_at_or_above_eighty_percent`
+     already uses via `SimpleNamespace(Runbook=SimpleNamespace(...),
+     distance=...)`. Update `_FakeRow` (or replace its construction sites
+     with the same `SimpleNamespace` pattern) in both test classes
+     accordingly.
+  Both changes are strictly mechanical — the tests' actual assertions
+  (fallback message text, "Memory Runbook" appearing in formatted output,
+  usage-tracking call counts) are unchanged. `TestParseLlmResponse` and
+  `TestFormatSelectedRunbooks` (pure helpers, no DB) are genuinely
+  unaffected and stay unmodified.
 - Add one new test asserting `require_approved=False` still returns a
   runbook with `needs_review=True` (today's behavior) to lock in that this
   migration didn't silently add the approved-only filter.
@@ -593,24 +645,79 @@ here so reviewers can see what changed and why.
    corresponding row existed in the risk table. Added it.
 
 ### Round 4 findings
-None. This pass re-read the full document end-to-end against the codebase
-one more time (shared-function contract, all six call-site rewrites,
-embedding re-embed timing, resolve-time/index-ordering interactions, test
-mock impacts, section numbering/cross-references) and found no further
-discrepancies. **Review converged** — remaining uncertainty is limited to
-items already explicitly flagged as needing empirical validation during
-implementation, not design gaps:
-- The exact value of `RUNBOOK_DISPLAY_SIMILARITY_THRESHOLD` (§4.4 marks it as
-  a starting point to be calibrated against real embeddings in Step 6 — this
-  is a data question, not something a document review can resolve).
-- Whether the full backend test suite (Step 7) surfaces anything beyond the
-  specific tests already identified — this requires actually running the
-  implemented code, which is the next phase, not this design review.
+Claimed "converged" after a prose re-read, but this was premature — Round 5
+(below), which actually read the exact test source files character-by-character
+instead of re-reading my own summary of them, found two more concrete bugs
+that a prose-only re-read had missed. Correcting the record here rather than
+deleting the earlier (wrong) claim.
 
-Functional correctness ("does it actually fix alerts 1/2/3") and absence of
-regressions can only be *fully* confirmed once Steps 1–7 are implemented and
-run (per §5); this review process has exhausted what's verifiable by static
-inspection of the design against the current codebase.
+### Round 5 findings (fixed in this revision) — found by reading actual test
+source instead of re-reading the design's own prior summary of it
+1. **`test_proposal_uses_eighty_percent_duplicate_threshold`'s real mock
+   shape is a plain tuple, not matchable by a trivial `.first()`→`.all()`
+   rename.** Read the test directly: `result.first.return_value =
+   (candidate, 1 - similarity)` — a bare 2-tuple, because today's production
+   code destructures positionally (`candidate, distance_value = match`) and
+   never does `.Runbook.*` attribute access. `find_runbook_matches()`,
+   however, *does* `row.Runbook.id` internally (confirmed the ORM class is
+   literally named `Runbook`, not `RunbookDBModel`, via `models/db/runbook.py`
+   and the `from .runbook import Runbook as RunbookDBModel` alias in
+   `models/db/__init__.py`). My Round-1-through-4 draft of Step 3 said to
+   change the mock to `result.all.return_value = [(candidate, 1 -
+   similarity)]` — still a bare tuple — which would raise
+   `AttributeError: 'tuple' object has no attribute 'Runbook'` the instant
+   this test ran. Fixed: the mock must become
+   `result.all.return_value = [SimpleNamespace(Runbook=candidate, distance=1 - similarity)]`.
+   Also checked (not assumed) the two other `create_runbook_proposal_from_incident`
+   tests using `result.first.return_value = None` for the "no match" case
+   and empirically verified (`/tmp` repro script) that an unconfigured
+   `MagicMock().all()` iterates zero times by default, so those two tests
+   keep passing unmodified — confirmed this is genuinely true and not another
+   false assumption, and documented *why* so a future reader doesn't "fix"
+   the now-dead `result.first.return_value = None` line and wonder why it's
+   there.
+2. **`test_knowledge_rag.py`'s `_FakeResult` test double doesn't support the
+   method the shared function calls.** Read `knowledge_rag.py`'s production
+   code directly: it calls `result.fetchall()` (line ~151), and `_FakeResult`
+   only implements `fetchall(self)` — no `.all()` method exists on it at all.
+   `find_runbook_matches()` calls `.all()`. A real SQLAlchemy `Result`
+   supports both as equivalent methods, but the test double does not, so
+   this would raise `AttributeError: '_FakeResult' object has no attribute
+   'all'`. My earlier draft only called out the row-shape change
+   (flat `_FakeRow` → nested `Runbook`/`distance`) and missed this separate,
+   independent breakage on the `_FakeResult` wrapper itself. Fixed: Step 4
+   now calls out both breakages explicitly as two separate fixes.
+3. Confirmed, by reading the full production function, that
+   `knowledge_rag.py`'s `doc.metadata["relevance"]` bucketing logic is
+   specific to this tool's LangChain `Document` output and correctly stays
+   local to `knowledge_rag.py` — not something that should move into the
+   shared module. No design change needed, but added as an explicit
+   statement to prevent a scope-creep temptation during implementation.
+4. Established a **real, running test baseline** before writing any
+   production code: installed the actual backend dependencies
+   (`py_requirements.txt`) into a throwaway venv and ran the exact test
+   files this design touches —
+   `pytest src/server/services/tests/test_incident_intelligence.py
+   src/triage/agent_tools/tests/test_knowledge_rag.py` — **60/60 passed**
+   (plus `test_runbook_generation_race_conditions.py`, 31/31 passed,
+   confirmed unrelated/unaffected by this change). This baseline will be
+   re-run after implementation to produce actual (not predicted) pass/fail
+   evidence for §6/§7.
+5. Empirically verified (not assumed) that Pydantic's default `extra="ignore"`
+   behavior means `SimilarRunbookResponse(**item)` in `apis_v1/incidents.py`
+   safely ignores the new `distance` key the shared dict now carries —
+   confirmed no `model_config`/`ConfigDict(extra=...)` override exists on
+   `SimilarRunbookResponse`, and reproduced the ignore-behavior directly
+   against this repo's installed Pydantic 2.11.
+
+### Round 6 findings
+None found on this pass (re-read §4–§5 against the corrected Step 3/4 text
+for internal consistency). Given Round 4's premature "converged" claim was
+wrong, this design review now moves to actual implementation + test
+execution (per the user's "functionality works as expected" requirement,
+which cannot be verified by document review alone) rather than declaring
+further paper-review rounds. Steps 1–7 are implemented next, with the real
+pytest baseline above as the regression gate.
 
 ## 8. Open questions for follow-up (explicitly out of scope here)
 
