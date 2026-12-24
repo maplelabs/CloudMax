@@ -942,6 +942,36 @@ All 5 new tests pass against the real database. Full suite re-run:
 pre-existing skipped** -- the +5 over Round 7/8's 838 is exactly these new
 tests; zero regressions.
 
+### Round 10 -- closed the matching real-DB gap for `update_incident_rca()`'s re-embed
+Same class of gap as Round 9, for the other new piece of behavior (Step 5):
+every existing test of `update_incident_rca()`'s re-embedding uses a
+`SimpleNamespace` stand-in for the incident, never a real ORM object backed
+by a real `Vector(1536)` mapped column. That leaves one thing genuinely
+unverified: does assigning a plain Python `list[float]` to
+`incident.embedding` and committing actually round-trip correctly through
+the pgvector-sqlalchemy adapter (no silent truncation, type-coercion issue,
+or serialization mismatch), the same question Round 9 answered for
+`find_runbook_matches()`'s read path?
+
+Added `test_update_incident_rca_real_db.py`: seeds a real `incidents` row via
+raw SQL (mirroring `test_similar_incidents_index.py`'s pattern) with a
+placeholder all-zero embedding, runs the real `update_incident_rca()` against
+a real session with only `embed_text` mocked (no real embedding-provider
+call needed to test persistence), commits, then re-reads the row from a
+**separate** session/connection (not the same identity map) to prove the new
+embedding genuinely persisted to Postgres rather than only existing as an
+in-memory ORM attribute. Passes.
+
+Full suite re-run: **844 passed / 47 pre-existing failed (same IDs) / 1
+pre-existing skipped** -- the +1 over Round 9's 843 is this new test; zero
+regressions.
+
+With this, both new pieces of runtime behavior introduced by this design
+(Step 2's `find_runbook_matches()` query logic, and Step 5's re-embedding
+write) are now verified against a real pgvector-backed Postgres, not just
+mocks, closing the specific class of gap that let Round 7's bug through
+undetected for as long as it did.
+
 ## 8. Open questions for follow-up (explicitly out of scope here)
 
 1. Should `get_similarity_context_for_alert/group`'s pre-RCA prompt context
