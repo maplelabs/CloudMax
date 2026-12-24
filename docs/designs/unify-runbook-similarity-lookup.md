@@ -45,8 +45,14 @@ column, finds them immediately.
      unrelated existing runbook's content).
    - The live-triage knowledge-base tool's behavior (recall-oriented, no
      approved-only filter, 0.50 threshold, LLM-authored query).
-   - Existing pinned unit tests (`test_similar_runbooks_returns_only_matches_at_or_above_eighty_percent`,
-     `test_proposal_uses_eighty_percent_duplicate_threshold`, etc.).
+   - Existing pinned unit tests' **assertions** (`test_similar_runbooks_returns_only_matches_at_or_above_eighty_percent`,
+     `test_proposal_uses_eighty_percent_duplicate_threshold`, the
+     `test_knowledge_rag.py` DB-backed tests, etc.) must keep passing with
+     their current expected outcomes. Some of these tests' **mocks** must be
+     mechanically updated because the underlying SQL call shape changes
+     (`.first()` → `.all()`, flat-column rows → ORM-entity rows) — see §5
+     Steps 3–4 for exactly which tests need this and why it is not a
+     behavior change, just a mock-plumbing update.
    - API response shape of `/v1/incidents/by-alert/{id}` and
      `/v1/incidents/by-alert-group/{id}` (`similar_runbooks: [{id, title,
      content, similarity_score}]`) — the frontend (`RemediationStepsTab.tsx`,
@@ -76,8 +82,16 @@ default.
 ```python
 """Shared pgvector similarity search against RunbookDBModel.embedding.
 
-Three call sites use this with intentionally different parameters -- see
-each constant's docstring below. Do not change one threshold "to fix" a
+find_runbook_matches() is intentionally a *raw* nearest-neighbor lookup: it
+does NOT apply a similarity cutoff. Each caller decides its own threshold and
+what to do with a below-threshold result -- in particular,
+runbook_generation.create_runbook_proposal_from_incident needs the raw
+similarity score of the single nearest approved runbook even when it is
+*below* the merge threshold (to record "closest known runbook" on a NEW
+proposal for audit purposes), so baking a cutoff into this function would
+silently drop that value. Three call sites use this with intentionally
+different `limit` / `require_approved` parameters and their own threshold --
+see each constant's docstring below. Do not change one threshold "to fix" a
 caller without checking the other two callers first.
 """
 
@@ -98,15 +112,17 @@ RUNBOOK_DUPLICATE_MERGE_THRESHOLD = 0.80
 RUNBOOK_DISPLAY_SIMILARITY_THRESHOLD = 0.60
 
 
-async def find_similar_runbooks(
+async def find_runbook_matches(
     session: AsyncSession,
     embedding: list[float],
     *,
     limit: int,
-    minimum_similarity: float,
     require_approved: bool = True,
 ) -> list[dict]:
-    """Return up to `limit` runbooks within `minimum_similarity` cosine similarity.
+    """Return up to `limit` nearest runbooks by cosine similarity, UNFILTERED by
+    any similarity cutoff -- ordered nearest (most similar) first. Each dict has
+    {id, title, content, distance, similarity_score}. Callers apply their own
+    minimum-similarity decision on top of this; see module docstring.
 
     require_approved=True restricts to is_active=True, needs_review=False
     (the "approved" set shown to users / used for auto-merge). Set to False
@@ -127,38 +143,79 @@ async def find_similar_runbooks(
         .limit(limit)
     )
     rows = (await session.execute(stmt)).all()
-    matches = [
+    return [
         {
             "id": row.Runbook.id,
             "title": row.Runbook.title,
             "content": row.Runbook.content,
+            "distance": float(row.distance),
             "similarity_score": max(0.0, min(1.0, 1.0 - float(row.distance))),
         }
         for row in rows
     ]
-    return [m for m in matches if m["similarity_score"] >= minimum_similarity]
 ```
 
 This module has no dependency on `incident_intelligence.py`, so
 `knowledge_rag.py` (under `triage/agent_tools/`) can import it without
 pulling in the heavier incident-intelligence service module or risking a
-circular import.
+circular import. It also has no opinion on session lifecycle: each existing
+caller keeps managing its own `AsyncSession` exactly as today (the two
+incident-intelligence/runbook-generation call sites receive a session as a
+parameter; `knowledge_rag.py` keeps opening its own session via
+`async with async_db_session() as db:` and simply calls
+`await find_runbook_matches(db, ...)` inside that block).
 
 ### 4.2 Call-site changes
 
 | Call site | Before | After |
 |---|---|---|
-| `incident_intelligence.py::_similar_runbooks()` | Own SQL, implicit `minimum_similarity=RUNBOOK_SIMILARITY_THRESHOLD` default | Thin wrapper calling `find_similar_runbooks(session, embedding, limit=limit, minimum_similarity=minimum_similarity, require_approved=True)`; **callers now pass `minimum_similarity` explicitly** (see below) instead of relying on a default |
+| `incident_intelligence.py::_similar_runbooks()` | Own SQL + own threshold filter, implicit `minimum_similarity=RUNBOOK_SIMILARITY_THRESHOLD` default | Keeps its own `minimum_similarity: float = RUNBOOK_DUPLICATE_MERGE_THRESHOLD` default parameter (unchanged default value, renamed constant) and its own post-filter loop, but delegates the SQL to `matches = await find_runbook_matches(session, embedding, limit=limit, require_approved=True)` then `return [m for m in matches if m["similarity_score"] >= minimum_similarity]`. Its own 4 internal callers now pass `minimum_similarity` explicitly instead of relying on the default (see below) |
 | `get_similar_resources_for_incident()` (feeds `/v1/incidents/by-alert*` → the panel) | `_similar_runbooks(session, embedding)` (implicit 0.8) | `_similar_runbooks(session, embedding, minimum_similarity=RUNBOOK_DISPLAY_SIMILARITY_THRESHOLD)` |
 | `get_similarity_context_for_alert()` / `get_similarity_context_for_group()` (pre-RCA orchestrator prompt context) | `_similar_runbooks(session, embedding)` (implicit 0.8) | `_similar_runbooks(session, embedding, minimum_similarity=RUNBOOK_DISPLAY_SIMILARITY_THRESHOLD)` |
 | `ensure_incident_for_alert()` / `ensure_incident_for_group()` | `_similar_runbooks(session, embedding)` (implicit 0.8); return value is **discarded by both callers** (`_similar_incidents, _similar_runbooks = ...`) | Same call, explicit `minimum_similarity=RUNBOOK_DISPLAY_SIMILARITY_THRESHOLD` for consistency, even though unused today (documented as dead-but-harmless; flagged as a possible follow-up cleanup, out of scope here) |
-| `runbook_generation.py::create_runbook_proposal_from_incident()` | Own duplicate SQL, `RUNBOOK_SIMILARITY_THRESHOLD = 0.8` imported from `incident_intelligence` | Replace the inline SQL block with `find_similar_runbooks(session, query_embedding, limit=1, minimum_similarity=RUNBOOK_DUPLICATE_MERGE_THRESHOLD, require_approved=True)` from the new module; **behavior unchanged** (same filters, same threshold, same "best single match" semantics) |
-| `knowledge_rag.py::search_in_knowledge_base_async()` | Own duplicate SQL, `KNOWLEDGE_BASE_MIN_SIMILARITY = 0.50`, no approved filter | Replace the inline SQL block with `find_similar_runbooks(session, query_embedding_list, limit=KNOWLEDGE_BASE_MAX_DOCUMENTS, minimum_similarity=KNOWLEDGE_BASE_MIN_SIMILARITY, require_approved=False)`; **behavior unchanged** |
+| `runbook_generation.py::create_runbook_proposal_from_incident()` | Own duplicate SQL (`select(RunbookDBModel, distance).limit(1)`, `.first()`), `RUNBOOK_SIMILARITY_THRESHOLD = 0.8` imported from `incident_intelligence` | `matches = await find_runbook_matches(session, query_embedding, limit=1, require_approved=True)`; then `best = matches[0] if matches else None`, `similarity = best["similarity_score"] if best else None`, `target_id, target_title, target_content = (best["id"], best["title"], best["content"]) if best and similarity >= RUNBOOK_DUPLICATE_MERGE_THRESHOLD else (None, None, None)`. **Behaviorally identical** to today (same filters, same threshold, same "always capture the nearest match's raw score, only promote it to `target` above threshold" semantics) — see §4.2.1 for why this needed a dict-based rewrite, not a drop-in call |
+| `knowledge_rag.py::search_in_knowledge_base_async()` | Own duplicate SQL (flat column select: `select(RunbookDBModel.id, .title, .content, distance)`, SQL-side threshold filter), `KNOWLEDGE_BASE_MIN_SIMILARITY = 0.50`, no approved filter | Inside its existing `async with async_db_session() as db:` block: `matches = await find_runbook_matches(db, query_embedding_list, limit=KNOWLEDGE_BASE_MAX_DOCUMENTS, require_approved=False)`, then build `Document`s only from `[m for m in matches if m["similarity_score"] >= KNOWLEDGE_BASE_MIN_SIMILARITY]`. **Behaviorally identical** final document set (see §4.2.2 for why moving the threshold from SQL `WHERE` to a Python post-filter is provably equivalent here) |
 
 `RUNBOOK_SIMILARITY_THRESHOLD` (old name, in `incident_intelligence.py`)
-is removed in favor of importing `RUNBOOK_DUPLICATE_MERGE_THRESHOLD` from
-the new module (re-exported from `incident_intelligence.py` for backward
-compatibility with any other importer found in step 5.1 below).
+is removed outright and replaced by importing `RUNBOOK_DUPLICATE_MERGE_THRESHOLD`
+from the new module. Confirmed via grep (§5, Step 6 note) that
+`incident_intelligence.py` (definition) and `runbook_generation.py` (import)
+are the *only* two references in the backend — no backward-compat re-export
+is needed.
+
+#### 4.2.1 Why `runbook_generation.py` needs more than a drop-in call
+
+`find_runbook_matches()` returns **dicts**, not `RunbookDBModel` ORM
+instances, because the function's whole point is to be a plain data-fetch
+shared across three independent consumers. The existing code assigns the ORM
+row directly to `target` and later reads `target.id`, `target.title`,
+`target.content` (to look up `RunbookVersionDBModel.runbook_id ==
+target.id`, build the proposed title, and diff `target.content` against the
+new draft). Since the dict already carries `id` / `title` / `content`, the
+fix is to read those three fields from the dict instead of from an ORM
+attribute — no second DB round-trip is introduced. This is called out
+explicitly because it is the one call site where a naive "just swap the SQL
+for a function call" edit would compile but crash at runtime
+(`AttributeError` when something does `target.id` on a `dict`).
+
+#### 4.2.2 Why moving the KB tool's threshold from SQL to Python is safe
+
+Today, `knowledge_rag.py` applies `WHERE distance <= (1 - threshold)` **and**
+`ORDER BY distance LIMIT N` in the same SQL statement (filter-then-limit).
+The new design fetches `ORDER BY distance LIMIT N` **unfiltered**, then
+applies the threshold in Python (limit-then-filter). These two orders
+produce the *same final set* here specifically because cosine distance is
+monotonic with similarity: every row that passes the similarity threshold is,
+by definition, closer (smaller distance) than every row that fails it. So
+any row that would have passed the old SQL filter is guaranteed to rank
+ahead of any row that wouldn't, meaning it can never be "pushed out" of the
+top-N by a failing row. The only behavioral difference is that the new query
+may fetch up to N rows that end up discarded by the Python filter (e.g. if
+fewer than N runbooks actually clear the threshold) — a minor, bounded
+(`N ≤ KNOWLEDGE_BASE_MAX_DOCUMENTS = 5`) efficiency cost, not a correctness
+issue, and it also now fetches full `RunbookDBModel` rows (including the
+1536-float `embedding` column) instead of 3 bare columns — an accepted
+trade-off already present in the other two call sites today (see §6 Risks).
 
 ### 4.3 Richer embedding text for incidents (fixes the "sparse query" half of the bug)
 
@@ -221,6 +278,19 @@ Why this is safe:
   object directly — it does **not** read `incident.embedding` — so it is
   completely unaffected by this change (RCA doesn't exist yet at that point,
   so there is nothing richer to embed there; left as-is, confirmed non-goal).
+- `POST /incidents/{id}/resolve` (`apis_v1/incidents.py::resolve_incident`)
+  does not need its own re-embed step: it only flips
+  `status`/`rca_verified*`/`resolved_at` and explicitly requires
+  `root_cause_summary` to already be set (HTTP 409 otherwise) — meaning
+  `update_incident_rca()` has always already run, and the embedding is
+  already refreshed, by the time an incident can be resolved.
+- `idx_incidents_embedding_hnsw` (the partial HNSW index, `WHERE status =
+  'resolved' AND embedding IS NOT NULL`) is not stale after this change:
+  the re-embed happens while `status` is still `'investigating'` (not yet
+  in the index), and Postgres re-evaluates partial-index membership on every
+  `UPDATE` of the row, so when `resolve_incident()` later flips `status` to
+  `'resolved'`, the row enters the index using the already-refreshed
+  embedding. No stale-embedding window in the index.
 
 ### 4.4 Threshold calibration
 
@@ -248,23 +318,33 @@ All on branch `feature/unify-runbook-similarity-lookup`.
 
 ### Step 1 — Add the shared module, no behavior change yet
 - Add `core/backend/src/server/services/runbook_similarity.py` with
-  `find_similar_runbooks()`, `RUNBOOK_DUPLICATE_MERGE_THRESHOLD`,
+  `find_runbook_matches()`, `RUNBOOK_DUPLICATE_MERGE_THRESHOLD`,
   `RUNBOOK_DISPLAY_SIMILARITY_THRESHOLD` as designed above.
-- Unit tests for `find_similar_runbooks()` directly (mocked session/rows,
+- Unit tests for `find_runbook_matches()` directly (mocked session/rows,
   mirroring the existing style in `test_incident_intelligence.py`):
-  - returns matches at/above threshold only (boundary case, mirrors existing
-    `0.80`/`0.81`/`0.8001` pinned test style).
+  - returns **unfiltered** nearest-`limit` rows with correct
+    `distance`/`similarity_score` (no threshold applied inside the
+    function — a row with similarity 0.1 must still come back if it's
+    within the top `limit` nearest).
   - `require_approved=True` adds `is_active`/`needs_review` filters;
     `require_approved=False` does not (assert on the constructed `.where()`
     clause via SQLAlchemy compiled statement, or via a fake session that
     records the statement passed to `execute`).
-  - respects `limit`.
+  - respects `limit` and sorts by distance ascending (most similar first).
 - **No existing call site touched yet** — this step is purely additive and
   cannot regress anything.
+- **No database migration required** anywhere in this design — no schema,
+  column, or index changes; only Python-level query/threshold/embedding-text
+  logic changes.
 
 ### Step 2 — Migrate `incident_intelligence.py::_similar_runbooks()` to the shared helper
-- Replace its internal SQL with a call to `find_similar_runbooks(...,
-  require_approved=True)`.
+- Replace its internal SQL with a call to `find_runbook_matches(session,
+  embedding, limit=limit, require_approved=True)`, keeping its own existing
+  Python post-filter (`[m for m in matches if m["similarity_score"] >=
+  minimum_similarity]`) and its own `minimum_similarity: float =
+  RUNBOOK_DUPLICATE_MERGE_THRESHOLD` default parameter — i.e. `_similar_runbooks`'s
+  own external signature and default behavior are **unchanged**; only its
+  internal SQL is now delegated.
 - Update its 4 internal callers to pass `minimum_similarity` explicitly:
   - `get_similar_resources_for_incident` → `RUNBOOK_DISPLAY_SIMILARITY_THRESHOLD`
   - `get_similarity_context_for_alert` → `RUNBOOK_DISPLAY_SIMILARITY_THRESHOLD`
@@ -275,32 +355,74 @@ All on branch `feature/unify-runbook-similarity-lookup`.
   minimum_similarity=0.80)` (explicit now instead of relying on default) to
   confirm behavior-preserving refactor.
 - Remove the now-unused module-level `RUNBOOK_SIMILARITY_THRESHOLD = 0.8`
-  from `incident_intelligence.py`; re-export
-  `RUNBOOK_DUPLICATE_MERGE_THRESHOLD as RUNBOOK_SIMILARITY_THRESHOLD` only if
-  step 5.1 below finds other importers that are out of scope to touch in
-  this PR.
+  from `incident_intelligence.py` (confirmed in §4.2's final paragraph: only
+  `runbook_generation.py` imports it, so no backward-compat re-export is
+  needed). **Keep** the existing `from src.server.models.db import
+  RunbookDBModel` import in `incident_intelligence.py` — it's still used
+  directly by the unrelated `record_runbook_usage()` function later in the
+  same file; only the duplicated *query-building* code is removed, not the
+  import.
 
 ### Step 3 — Migrate `runbook_generation.py`'s dedup check
 - Replace the inline SQL block in `create_runbook_proposal_from_incident`
-  with `find_similar_runbooks(session, query_embedding, limit=1,
-  minimum_similarity=RUNBOOK_DUPLICATE_MERGE_THRESHOLD,
-  require_approved=True)`, then take `matches[0]` if present (preserves
-  "single best match" semantics — note: `find_similar_runbooks` returns a
-  list already filtered/sorted by distance ascending, so `matches[0]` is
-  equivalent to the old `.limit(1)` + threshold-check pattern).
-- Re-run `test_proposal_uses_eighty_percent_duplicate_threshold` and the
-  other `create_runbook_proposal_*` tests unmodified to confirm no behavior
-  change.
+  with `matches = await find_runbook_matches(session, query_embedding,
+  limit=1, require_approved=True)`, then apply the exact same
+  threshold-check logic as today using `matches[0]` (dict) instead of an ORM
+  row — see §4.2.1 for the precise field-by-field rewrite
+  (`target.id`/`.title`/`.content` → dict keys). Import `find_runbook_matches`
+  and `RUNBOOK_DUPLICATE_MERGE_THRESHOLD` the same way this function already
+  imports `embed_text`/`get_approved_remediation_steps` today —
+  function-local, not module-level — to match this file's existing deferred-import
+  convention rather than introducing a new style.
+- **Test impact (mechanical, not behavioral):**
+  `test_proposal_uses_eighty_percent_duplicate_threshold` currently mocks
+  `result.first.return_value = (candidate, 1 - similarity)` because today's
+  code calls `.first()` on a 1-row-limited query. `find_runbook_matches`
+  calls `.all()` (shared code path with the other two call sites), so this
+  test's mock must change to
+  `result.all.return_value = [(candidate, 1 - similarity)]`. The test's
+  actual assertion (`proposal.proposal_type == expected_type` at the 0.8 /
+  0.7999 boundary) is unchanged — only the mock's method name and return
+  shape change to match the new call. Re-run this test (updated) plus the
+  other `create_runbook_proposal_*` tests (expected unmodified — they mock
+  `session.execute`/`session.get` at a higher level and don't depend on
+  `.first()` vs `.all()`) to confirm the threshold boundary behavior is
+  preserved exactly.
+- Confirmed (§4.1 cross-check with the active `feature/duplicate_runbook`
+  branch): that branch adds a separate, **lexical/keyword-based** duplicate
+  check for manually-uploaded runbook drafts (`compute_runbook_similarity`,
+  token-overlap scoring) to the same file, but does not touch
+  `create_runbook_proposal_from_incident` or `RUNBOOK_SIMILARITY_THRESHOLD`
+  at all (verified via `git diff origin/main...origin/feature/duplicate_runbook
+  -- core/backend/src/server/services/runbook_generation.py`). No functional
+  overlap; only a same-file edit-proximity note for whoever merges both
+  branches eventually.
 
 ### Step 4 — Migrate `knowledge_rag.py`'s agent tool query
-- Replace its inline SQL block with `find_similar_runbooks(session,
+- Inside the existing `async with async_db_session() as db:` block, replace
+  the inline SQL block with `matches = await find_runbook_matches(db,
   query_embedding_list, limit=KNOWLEDGE_BASE_MAX_DOCUMENTS,
-  minimum_similarity=KNOWLEDGE_BASE_MIN_SIMILARITY,
-  require_approved=False)`.
-- Re-run `test_knowledge_rag.py` unmodified; add one new test asserting
-  `require_approved=False` still returns a runbook with `needs_review=True`
-  (today's behavior) to lock in that this migration didn't silently add the
-  approved-only filter.
+  require_approved=False)`, then build `Document`s only from matches with
+  `similarity_score >= KNOWLEDGE_BASE_MIN_SIMILARITY` (see §4.2.2 for why
+  this is equivalent to today's SQL-side filter).
+- **Test impact (mechanical, not behavioral):** `test_knowledge_rag.py`'s
+  `TestSearchInKnowledgeBaseAsync` and `TestRecordInvestigationUsage`
+  classes mock `mock_db.execute` to return `_FakeResult(rows)` where
+  `_FakeRow` exposes flat attributes (`row.id`, `row.title`, `row.content`,
+  `row.distance`) matching today's column-only `select(...)`. Once the query
+  moves into `find_runbook_matches` (full-entity `select(RunbookDBModel,
+  distance)`), the row shape becomes `row.Runbook.id` /
+  `row.Runbook.title` / `row.Runbook.content` / `row.distance` — the same
+  nested shape `test_incident_intelligence.py` already uses via
+  `SimpleNamespace(Runbook=SimpleNamespace(...), distance=...)`. Update
+  `_FakeRow` (or replace it with the same `SimpleNamespace` pattern) in both
+  test classes accordingly; the tests' actual assertions (fallback message
+  text, "Memory Runbook" appearing in formatted output, usage-tracking call
+  counts) are unchanged. `TestParseLlmResponse` and `TestFormatSelectedRunbooks`
+  (pure helpers, no DB) are genuinely unaffected and stay unmodified.
+- Add one new test asserting `require_approved=False` still returns a
+  runbook with `needs_review=True` (today's behavior) to lock in that this
+  migration didn't silently add the approved-only filter.
 
 ### Step 5 — Incident re-embedding on RCA completion
 - Implement the `update_incident_rca()` change from §4.3.
@@ -327,19 +449,15 @@ All on branch `feature/unify-runbook-similarity-lookup`.
 - Adjust `RUNBOOK_DISPLAY_SIMILARITY_THRESHOLD` if needed based on real
   scores (keep a safety margin above `KNOWLEDGE_BASE_MIN_SIMILARITY`).
 - Tear down the scratch demo (`demo-destroy.yml`).
-- Confirmed importers of the old `RUNBOOK_SIMILARITY_THRESHOLD` name, for
-  Step 2's "re-export if needed" check: only `incident_intelligence.py`
-  (definition) and `runbook_generation.py` (import). No other module
-  imports it, so Step 2 can remove the old name outright — no backward-compat
-  re-export is needed.
 
 ### Step 7 — Full regression pass
 - `pytest core/backend/src/server/services/tests/test_incident_intelligence.py`
 - `pytest core/backend/src/triage/agent_tools/tests/test_knowledge_rag.py`
 - `pytest core/backend/src/alert_grouping/tests/test_group_triage_service.py`
 - `pytest core/backend/src/triage/tests/test_triage_job.py`
-- `pytest core/backend/src/triage_incident_intelligence/tests/` (incident
-  sync job tests — exact path to confirm in step 5.1)
+- `pytest core/backend/src/triage_incident_intelligence/tests/test_incident_sync_job.py`
+  and `.../tests/test_group_incident_sync_job.py` (confirmed in Step 5: both
+  mock `update_incident_rca` out entirely, so expected to pass unmodified)
 - Full backend suite once targeted tests pass, since this touches a shared
   service module imported by multiple subsystems (triage, alert grouping,
   incident intelligence, runbook generation).
@@ -355,12 +473,146 @@ All on branch `feature/unify-runbook-similarity-lookup`.
 | Accidentally lowering the **dedup-merge** threshold, causing an auto-generated runbook proposal to silently overwrite an unrelated existing runbook | Dedup path gets its own untouched named constant (`RUNBOOK_DUPLICATE_MERGE_THRESHOLD = 0.80`) and its own explicit call site; existing pinned test `test_proposal_uses_eighty_percent_duplicate_threshold` re-run unmodified to prove behavior is unchanged |
 | Re-embedding `incident.embedding` post-RCA changes `_similar_incidents` matching for *other*, future incidents querying against this one | This can only improve match quality (richer, RCA-based text vs. sparse pre-investigation text for the same is-this-incident-resolved-and-similar question); no caller depends on the embedding's specific pre-RCA value, confirmed by the investigation's call-site audit (§4.3) |
 | Embedding-provider failure during the new re-embed step breaks incident sync | Wrapped in try/except, falls back to keeping the existing (pre-RCA) embedding, mirrors the existing best-effort pattern already used in `get_similarity_context_for_alert` |
-| Shared `find_similar_runbooks()` introduces a subtle regression in one of the three call sites during refactor | Each migration step (2/3/4) is isolated to one call site, with its existing test suite re-run **unmodified** immediately after, specifically to catch an accidental behavior change before moving to the next call site |
+| Shared `find_runbook_matches()` introduces a subtle regression in one of the three call sites during refactor | Each migration step (2/3/4) is isolated to one call site, with its existing test suite re-run immediately after — for `_similar_runbooks` (Step 2) the test is re-run truly unmodified; for `runbook_generation.py` (Step 3) and `knowledge_rag.py` (Step 4) the tests' **mocks** are mechanically updated to match the new `.all()`/full-entity-row call shape (documented precisely in each step) while their **assertions stay identical**, so a genuine behavior change still fails the test |
+| `find_runbook_matches()` returning dicts instead of ORM rows causes a silent `AttributeError` in `runbook_generation.py` (`target.id` on a dict) | Called out explicitly in §4.2.1 as a required rewrite, not a drop-in call; Step 3's own unit test exercises the full `create_runbook_proposal_from_incident` path end-to-end (not just the query), so this would fail loudly in testing, not silently in production |
 | Frontend breaks because of a response-shape change | No response model changes planned; `similar_runbooks` keeps the exact same `{id, title, content, similarity_score}` shape consumed by `RemediationStepsTab.tsx` / `GroupRemediationStepsTab.tsx` |
 | Existing resolved incidents created before this change keep their stale, sparse embedding forever | Out of scope for this PR (no retroactive backfill) — flagged as a follow-up; new incidents self-heal automatically at RCA time. Call out explicitly in the PR description so it isn't mistaken for "all incidents fixed" |
 | Import cycle between the new module and `incident_intelligence.py` / `knowledge_rag.py` | New module only imports `RunbookDBModel` and SQLAlchemy — no imports from `incident_intelligence.py` or `triage/*`, so it can be imported by both without risk of a cycle |
+| `knowledge_rag.py`'s query now fetches full `RunbookDBModel` rows (incl. the 1536-float `embedding` column) instead of 3 bare columns, and may fetch up to `KNOWLEDGE_BASE_MAX_DOCUMENTS` rows that get discarded by the Python-side threshold filter (§4.2.2) | Bounded, minor cost (`limit=5` today) already accepted by the other two call sites; no behavioral difference in the final result set, only a small, fixed amount of extra data transferred per KB search call |
 
-## 7. Open questions for follow-up (explicitly out of scope here)
+## 7. Review log
+
+This design is reviewed recursively against the actual codebase (not just
+re-read) until a pass finds no new issues. Each round's findings are logged
+here so reviewers can see what changed and why.
+
+### Round 1 findings (fixed in this revision)
+1. **Shared-function design flaw:** the original draft had
+   `find_similar_runbooks()` filter by `minimum_similarity` internally. Tracing
+   `runbook_generation.py`'s actual behavior showed it stores the *raw*
+   similarity score of the nearest approved runbook on every `NEW` proposal
+   (even when below the 0.8 merge threshold), confirmed by the pinned test
+   `test_proposal_uses_eighty_percent_duplicate_threshold`'s `0.7999 → NEW`
+   case. An internally-filtering shared function would silently return an
+   empty list in that case and lose the score. **Fix:** renamed to
+   `find_runbook_matches()`, returns raw unfiltered top-`limit` matches;
+   thresholding moved to each caller (§4.1, §4.2.1).
+2. **Test-impact claims were wrong for two test suites.** The original plan
+   said Steps 3 and 4 could "re-run unmodified" existing tests. Tracing the
+   actual mocks showed: (a) `test_proposal_uses_eighty_percent_duplicate_threshold`
+   mocks `result.first.return_value = (...)`, but the shared helper calls
+   `.all()`, so the mock must change shape; (b) `test_knowledge_rag.py`'s
+   `TestSearchInKnowledgeBaseAsync` and `TestRecordInvestigationUsage` mock
+   flat-column rows (`row.id`, `row.title`, ...), but the shared helper
+   selects the full ORM entity (`row.Runbook.id`, ...), so `_FakeRow` must be
+   restructured. **Fix:** Steps 3 and 4 rewritten to spell out exactly which
+   mocks change and why, while confirming the assertions themselves are
+   unchanged (§5 Steps 3–4).
+3. **Dict-vs-ORM mismatch in `runbook_generation.py`.** A literal drop-in
+   replacement of the SQL block would compile but crash at runtime, because
+   `find_runbook_matches()` returns dicts while the existing code reads
+   `target.id` / `target.title` / `target.content` as ORM attributes.
+   **Fix:** §4.2.1 added, spelling out the exact field-access rewrite.
+4. **Unverified coordination risk.** Flagged, then actually checked: the
+   active `feature/duplicate_runbook` branch (matching the "Smart Duplicate
+   Check Before Creating a Runbook" roadmap card) also edits
+   `runbook_generation.py`. Diffed it against `main` and confirmed it adds a
+   separate lexical/keyword-based duplicate check for manually-uploaded
+   drafts and does **not** touch `create_runbook_proposal_from_incident` or
+   `RUNBOOK_SIMILARITY_THRESHOLD` — downgraded from "risk" to a same-file
+   edit-proximity note (§5 Step 3).
+5. **Missing explicit "no migration" statement.** Added to Step 1 for
+   unambiguous sign-off (no schema/column/index changes anywhere in this
+   design).
+6. **Shared function needed a `distance` field, not just `similarity_score`.**
+   `knowledge_rag.py`'s `Document` metadata includes a raw `distance` value
+   separate from `similarity_score`; added `distance` to the shared
+   function's return dict so no caller needs to recompute it (§4.1).
+7. **Session-ownership ambiguity.** Clarified that `knowledge_rag.py` keeps
+   opening its own `async_db_session()` and passes that session into the
+   shared helper — the shared helper itself is session-lifecycle-agnostic
+   (§4.1 closing paragraph).
+
+### Round 2 findings (fixed in this revision)
+1. **Resolve-time re-embedding question, answered by tracing the code:**
+   checked whether `POST /incidents/{id}/resolve` (`apis_v1/incidents.py`)
+   needed its own re-embed step too. It doesn't — `resolve_incident()` only
+   flips `status`/`rca_verified*`/`resolved_at`; it requires
+   `root_cause_summary` to already be set (HTTP 409 otherwise), which means
+   `update_incident_rca()` has already run and already refreshed the
+   embedding by the time an incident can be resolved. No change needed;
+   documented explicitly in §4.3 so a future reviewer doesn't have to
+   re-derive this.
+2. **Partial HNSW index ordering, verified non-issue:**
+   `idx_incidents_embedding_hnsw` is a partial index
+   (`WHERE status = 'resolved' AND embedding IS NOT NULL`). Re-embedding
+   happens in `update_incident_rca()` while `status` is still
+   `'investigating'`, i.e. before the row qualifies for the partial index.
+   Postgres re-evaluates partial-index membership on every row `UPDATE`
+   (not just updates to the indexed column), so when `resolve_incident()`
+   later flips `status` to `'resolved'`, the row is correctly added to the
+   index using the already-refreshed embedding. No staleness window.
+   Documented in §4.3.
+3. **`RunbookDBModel` import in `incident_intelligence.py` is not fully
+   removable:** verified it's also used by `record_runbook_usage()` (an
+   unrelated function, bumping `usage_count`), so Step 2 must *not* remove
+   the top-level `RunbookDBModel` import even though `_similar_runbooks`
+   itself no longer builds its own query. Added a one-line note to Step 2 so
+   the implementer doesn't delete a still-used import.
+4. **Import style consistency:** `runbook_generation.py` currently imports
+   `RUNBOOK_SIMILARITY_THRESHOLD` / `embed_text` from `incident_intelligence`
+   *inside* the function body (not at module top), matching a repo-wide
+   pattern of deferred imports in this file. Step 3 should import
+   `find_runbook_matches` / `RUNBOOK_DUPLICATE_MERGE_THRESHOLD` from the new
+   module the same way (function-local), for consistency with the
+   surrounding code rather than introducing a new module-level import style
+   in this file.
+5. **Checked for other compiled-SQL-assertion tests that might pin the old
+   query shape:** `test_incident_intelligence.py` has five places that
+   compile and inspect SQL text (lines ~127, 340, 456, 643, 889 at time of
+   review). Inspected all five directly: only the `_similar_incidents` one
+   (line ~127) touches anything in this design's blast radius, and
+   `_similar_incidents` itself is untouched by this change (only
+   `_similar_runbooks` / runbook matching is refactored). The other four
+   (lines ~340, 456, 643, 889) belong to `maybe_auto_propose_runbook`'s
+   proposal/pending-proposal/alert/triage routing lookups — confirmed
+   unrelated to `RunbookDBModel` similarity queries. No additional test
+   updates needed beyond what Steps 2–4 already specify.
+
+### Round 3 findings (fixed in this revision)
+1. **Counting error:** Round 2's own finding #5 said "four places" with SQL
+   compilation assertions but listed five line numbers, and said "other
+   three" when it should be "other four." Re-inspected lines ~340, ~456,
+   ~643, and ~889 directly (hadn't actually read ~643/~889 before making the
+   claim) and confirmed all four are unrelated `maybe_auto_propose_runbook`
+   proposal/alert/triage routing lookups, not runbook-similarity queries.
+   Fixed the count and the claim to reflect an actual inspection of all five
+   locations, not three of five.
+2. **Missing risk-table entry:** §4.2.2 referenced "see §6 Risks" for the
+   accepted full-entity-fetch trade-off in `knowledge_rag.py`, but no
+   corresponding row existed in the risk table. Added it.
+
+### Round 4 findings
+None. This pass re-read the full document end-to-end against the codebase
+one more time (shared-function contract, all six call-site rewrites,
+embedding re-embed timing, resolve-time/index-ordering interactions, test
+mock impacts, section numbering/cross-references) and found no further
+discrepancies. **Review converged** — remaining uncertainty is limited to
+items already explicitly flagged as needing empirical validation during
+implementation, not design gaps:
+- The exact value of `RUNBOOK_DISPLAY_SIMILARITY_THRESHOLD` (§4.4 marks it as
+  a starting point to be calibrated against real embeddings in Step 6 — this
+  is a data question, not something a document review can resolve).
+- Whether the full backend test suite (Step 7) surfaces anything beyond the
+  specific tests already identified — this requires actually running the
+  implemented code, which is the next phase, not this design review.
+
+Functional correctness ("does it actually fix alerts 1/2/3") and absence of
+regressions can only be *fully* confirmed once Steps 1–7 are implemented and
+run (per §5); this review process has exhausted what's verifiable by static
+inspection of the design against the current codebase.
+
+## 8. Open questions for follow-up (explicitly out of scope here)
 
 1. Should `get_similarity_context_for_alert/group`'s pre-RCA prompt context
    also move to `KNOWLEDGE_BASE_MIN_SIMILARITY` (0.50) instead of the new
