@@ -1,6 +1,8 @@
 # CloudMax
 
-AI-powered Site Reliability Engineering Alert Dashboard with automated, configurable LLM-backed triage.
+CloudMax ingests monitoring alerts (currently Grafana webhooks), groups related alerts, and uses AI agents to find the root cause. Engineers review the results in a web dashboard.
+
+It is an AI-powered Site Reliability Engineering alert dashboard with automated, configurable LLM-backed triage.
 
 > **Quick start:** This README covers starting the full application.
 
