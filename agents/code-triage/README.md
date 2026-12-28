@@ -125,7 +125,7 @@ LOG_LEVEL=INFO
 
 1. **Clone the repository**
    ```bash
-   cd ai-sre-ops/agents/code-triage
+   cd CloudMax/agents/code-triage
    ```
 
 2. **Configure environment variables**

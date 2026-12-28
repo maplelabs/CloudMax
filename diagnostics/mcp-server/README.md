@@ -1,4 +1,4 @@
-# AI-SRE-Ops - Diagnostic MCP Server
+# CloudMax - Diagnostic MCP Server
 
 **AI-Powered Site Reliability Engineering Platform with Automated Triage**
 
@@ -8,7 +8,7 @@ AI-powered diagnostic server for Kafka and PostgreSQL monitoring using the Model
 
 ## 📋 What is This System?
 
-AI-SRE-Ops automatically diagnoses infrastructure issues using AI agents.
+CloudMax automatically diagnoses infrastructure issues using AI agents.
 
 **What it does:**
 1. Receives alerts from Grafana (API errors, high latency, etc.)
@@ -71,7 +71,7 @@ Grafana Alert → Backend API → Triager (AI Agent)
 
 ```bash
 git clone <repository-url>
-cd ai-sre-ops
+cd CloudMax
 cp core/backend/.env.example core/backend/.env
 ```
 
@@ -612,5 +612,5 @@ For more details, see:
 
 This MCP server is part of the project licensed under the [Apache License 2.0](../../LICENSE).
 
-**That's it! You're ready to use AI-SRE-Ops.** 🚀
+**That's it! You're ready to use CloudMax.** 🚀
 

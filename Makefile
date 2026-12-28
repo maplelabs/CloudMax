@@ -1,12 +1,12 @@
-# SRE Ops AI - Docker Compose and Image Publishing Makefile
+# CloudMax - Docker Compose and Image Publishing Makefile
 # Manages local Docker Compose workflows and optional registry image publishing
 
 # =============================================================================
 # Configuration - Update these values for your environment
 # =============================================================================
 # Keep image repositories aligned with the configured registry.
-REGISTRY ?= xoriantxlabs-eebqbgaud8badcdj.azurecr.io
-IMAGE_NAMESPACE := ai-sre-ops
+REGISTRY ?= your-registry.example.com
+IMAGE_NAMESPACE := cloudmax
 BACKEND_IMAGE := $(REGISTRY)/$(IMAGE_NAMESPACE)/backend
 FRONTEND_IMAGE := $(REGISTRY)/$(IMAGE_NAMESPACE)/frontend
 
@@ -22,7 +22,7 @@ MULTIPLATFORM := linux/amd64,linux/arm64
 
 # Default target
 help:
-	@echo "SRE Ops AI - Docker Stack Management"
+	@echo "CloudMax - Docker Stack Management"
 	@echo ""
 	@echo "Requirements for local stacks: Docker Engine, Docker Compose v2, and GNU Make"
 	@echo "First-time setup from the repository root:"

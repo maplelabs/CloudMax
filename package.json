@@ -1,5 +1,5 @@
 {
-  "name": "ai-sre-ops",
+  "name": "cloudmax",
   "version": "1.0.0",
   "description": "AI-powered Site Reliability Engineering Alert Dashboard with React frontend and FastAPI backend.",
   "main": "index.js",

@@ -1,6 +1,6 @@
 # Contributing
 
-Thank you for your interest in contributing to AI-SRE-Ops.
+Thank you for your interest in contributing to CloudMax.
 
 ## Contribution license
 
