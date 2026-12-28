@@ -5,7 +5,7 @@
 # Configuration - Update these values for your environment
 # =============================================================================
 # Keep image repositories aligned with the configured registry.
-REGISTRY ?= your-registry.example.com
+REGISTRY ?= ghcr.io/maplelabs
 IMAGE_NAMESPACE := cloudmax
 BACKEND_IMAGE := $(REGISTRY)/$(IMAGE_NAMESPACE)/backend
 FRONTEND_IMAGE := $(REGISTRY)/$(IMAGE_NAMESPACE)/frontend
