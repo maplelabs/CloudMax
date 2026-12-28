@@ -125,7 +125,7 @@ services:
     container_name: airflow-postgres
     environment:
       POSTGRES_USER: airflow
-      POSTGRES_PASSWORD: airflow
+      POSTGRES_PASSWORD: airflow  # local development only
       POSTGRES_DB: airflow
     ports:
       - "5434:5432"
@@ -267,7 +267,7 @@ services:
     environment:
       AIRFLOW_BASE_URL: "http://airflow-webserver:8080"
       AIRFLOW_USERNAME: "admin"
-      AIRFLOW_PASSWORD: "admin"
+      AIRFLOW_PASSWORD: "admin"  # local development only
       AIRFLOW_API_VERSION: "v1"
       USE_JWT_AUTH: "false"
       PORT: "3009"
@@ -294,7 +294,7 @@ services:
     container_name: fault-notification
     environment:
       DB_USERNAME: airflow
-      DB_PASSWORD: airflow
+      DB_PASSWORD: airflow  # local development only
     volumes:
       - ./fault_ledger.json:/app/fault_ledger.json:ro
     networks:
@@ -311,7 +311,7 @@ services:
       - "8010:8000"
     environment:
       DB_USER: airflow
-      DB_PASSWORD: airflow
+      DB_PASSWORD: airflow  # local development only
       DB_HOST: airflow-postgres
       DB_PORT: "5432"
       DB_NAME: airflow

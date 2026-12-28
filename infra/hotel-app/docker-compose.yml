@@ -108,7 +108,7 @@ services:
     environment:
       - SPRING_DATASOURCE_URL=jdbc:postgresql://postgres:5432/hotel_auth_db
       - SPRING_DATASOURCE_USERNAME=postgres
-      - SPRING_DATASOURCE_PASSWORD=password
+      - SPRING_DATASOURCE_PASSWORD=password  # local development only
       - JWT_SECRET=MyApp-Super-Secret-Key-2024-Extended-For-HMAC-SHA256-Security-Docker
       # OpenTelemetry Tracing Configuration
       - TRACING_ENABLED=${TRACING_ENABLED}
@@ -146,7 +146,7 @@ services:
       - DB_PORT=5432
       - DB_NAME=hotel_booking_db
       - DB_USER=postgres
-      - DB_PASSWORD=password
+      - DB_PASSWORD=password  # local development only
       - JWT_SECRET=MyApp-Super-Secret-Key-2024-Extended-For-HMAC-SHA256-Security-Docker
       - SEARCH_SERVICE_URL=http://search-service:8000
       - FAULT_SERVICE_URL=http://host.docker.internal:8010
@@ -178,7 +178,7 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: password
+      POSTGRES_PASSWORD: password  # local development only
     ports:
       - "5433:5432"
     volumes:
@@ -287,7 +287,7 @@ services:
       - DB_PORT=5432
       - DB_NAME=hotel_booking_db
       - DB_USER=postgres
-      - DB_PASSWORD=password
+      - DB_PASSWORD=password  # local development only
       # OpenTelemetry Tracing Configuration
       - TRACING_ENABLED=${TRACING_ENABLED}
       - OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318
@@ -492,7 +492,7 @@ services:
       # these on a BRAND NEW grafana_data volume (first boot) -- has no
       # effect against an existing volume that already has an admin user.
       - GF_SECURITY_ADMIN_USER=admin@email.com
-      - GF_SECURITY_ADMIN_PASSWORD=admin@123
+      - GF_SECURITY_ADMIN_PASSWORD=admin@123  # local development only
       - GF_USERS_ALLOW_SIGN_UP=false
     volumes:
       - grafana_data:/var/lib/grafana
@@ -549,7 +549,7 @@ services:
     image: prometheuscommunity/postgres-exporter:v0.15.0
     container_name: hotel-postgres-exporter
     environment:
-      DATA_SOURCE_NAME: "postgresql://postgres:password@postgres:5432/postgres?sslmode=disable"
+      DATA_SOURCE_NAME: "postgresql://postgres:password@postgres:5432/postgres?sslmode=disable"  # local development only
     ports:
       - "9187:9187"
     depends_on:

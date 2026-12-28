@@ -41,7 +41,7 @@ services:
     restart: always
     environment:
       POSTGRES_USER: otelu
-      POSTGRES_PASSWORD: otelp
+      POSTGRES_PASSWORD: otelp  # local development only
       POSTGRES_DB: postgres
     tmpfs:
       - /var/lib/postgresql/data
@@ -100,7 +100,7 @@ services:
     environment:
       CLICKHOUSE_DB: default
       CLICKHOUSE_USER: clickhouse
-      CLICKHOUSE_PASSWORD: clickhouse
+      CLICKHOUSE_PASSWORD: clickhouse  # local development only
     tmpfs:
       - /var/lib/clickhouse
       - /var/log/clickhouse-server
@@ -115,7 +115,7 @@ services:
     command: -c 'mkdir -p /data/langfuse && minio server --address ":9000" --console-address ":9001" /data'
     environment:
       MINIO_ROOT_USER: minio
-      MINIO_ROOT_PASSWORD: miniosecret
+      MINIO_ROOT_PASSWORD: miniosecret  # local development only
     tmpfs:
       - /data
     networks:
@@ -144,7 +144,7 @@ services:
       CLICKHOUSE_MIGRATION_URL: clickhouse://clickhouse:9000
       CLICKHOUSE_URL: http://clickhouse:8123
       CLICKHOUSE_USER: clickhouse
-      CLICKHOUSE_PASSWORD: clickhouse
+      CLICKHOUSE_PASSWORD: clickhouse  # local development only
       CLICKHOUSE_CLUSTER_ENABLED: "false"
       LANGFUSE_S3_EVENT_UPLOAD_BUCKET: langfuse
       LANGFUSE_S3_EVENT_UPLOAD_REGION: auto
@@ -186,7 +186,7 @@ services:
       LANGFUSE_INIT_PROJECT_SECRET_KEY: lf_secret_dev_cloud_sre_ops
       LANGFUSE_INIT_USER_EMAIL: admin@example.com
       LANGFUSE_INIT_USER_NAME: Admin
-      LANGFUSE_INIT_USER_PASSWORD: changeme
+      LANGFUSE_INIT_USER_PASSWORD: changeme  # local development only
     networks:
       - sre-frontend-dev-network
 
