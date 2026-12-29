@@ -53,6 +53,8 @@ reference (not just "500 Internal Server Error" with no trace), use
 - The exact exception text and file:line reference found in the logs
 - The repository below
 
+The error and stack trace will show container paths such as `/app/services/booking_service.py`. Before calling the Code Triage Agent, rewrite every such path by replacing `/app/` with `target-applications/hotel-reservation-application/src/backend/services/booking_service/`, so the agent fetches the correct file from the repository below.
+
 **repository:** maplelabs/fault-injector
 
 If Step 2 found no stack trace (e.g. the 500 is a generic handled error

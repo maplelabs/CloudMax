@@ -1,0 +1,9 @@
+{
+  "dag_id": "fault_booking_amount_field_mismatch",
+  "task_id": "fault_booking_amount_field_mismatch",
+  "task_name": "fault_booking_amount_field_mismatch",
+  "experiment_json": "exp_booking_amount_field_mismatch.json",
+  "tags": ["severity:medium", "target_system:booking-service", "configured_duration:300"],
+  "description": "On GetBookingDetails GET API, booking-service code accesses 'total_amt' from the fetched row, but the database column is 'total_amount'. When enabled, this raises a KeyError and a 5xx error on GetBookingDetails.",
+  "schedule": "@once"
+}
