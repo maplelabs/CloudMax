@@ -1,0 +1,37 @@
+{
+    "version": "1.0.0",
+    "title": "Booking Amount Field Mismatch Experiment - Booking Details",
+    "description": "On GetBookingDetails GET API, booking-service code accesses the field 'total_amt' from the fetched row, but the database column is actually named 'total_amount'. When this fault flag is enabled, the mismatched key access raises a KeyError, causing a 5xx error on the GetBookingDetails GET API.",
+    "tags": ["booking-service", "code-defect", "keyerror", "booking-details", "fault-injection"],
+    "method": [
+        {
+            "name": "booking-amount-field-mismatch",
+            "type": "action",
+            "provider": {
+                "type": "python",
+                "module": "booking_amount_fault",
+                "func": "inject_booking_amount_field_mismatch_fault",
+                "arguments": {
+                    "fault_service_url": "http://localhost:8010",
+                    "fault_name": "BOOKING_AMOUNT_FIELD_MISMATCH",
+                    "duration_minutes": 5
+                }
+            }
+        }
+    ],
+    "rollbacks": [
+        {
+            "name": "reset-booking-amount-field-mismatch",
+            "type": "action",
+            "provider": {
+                "type": "python",
+                "module": "booking_amount_fault",
+                "func": "reset_booking_amount_field_mismatch_fault",
+                "arguments": {
+                    "fault_service_url": "http://localhost:8010",
+                    "fault_name": "BOOKING_AMOUNT_FIELD_MISMATCH"
+                }
+            }
+        }
+    ]
+}
