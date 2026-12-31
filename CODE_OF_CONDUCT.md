@@ -38,7 +38,7 @@ representing the project or its community.
 ## Enforcement
 
 Instances of abusive, harassing, or otherwise unacceptable behavior may be
-reported to the maintainers at [test@xoriant.com](mailto:test@xoriant.com).
+reported to the maintainers at [cloudmax@xoriant.com](mailto:cloudmax@xoriant.com).
 All complaints will be reviewed and investigated promptly and fairly.
 Maintainers are obligated to respect the privacy and security of the
 reporter of any incident.
