@@ -4,6 +4,24 @@ CloudMax ingests monitoring alerts (currently Grafana webhooks), groups related 
 
 It is an AI-powered Site Reliability Engineering alert dashboard with automated, configurable LLM-backed triage.
 
+## Screenshots
+
+Related alerts are grouped automatically, so engineers triage one incident instead of a flood of individual alerts:
+
+![Alert groups list](docs/images/alert-groups.png)
+
+The AI agents investigate the alert group using the connected observability tools and produce a root-cause analysis with supporting evidence:
+
+![Root cause analysis](docs/images/root-cause-analysis.png)
+
+Suggested remediation steps are presented for human review; no action is applied automatically:
+
+![Remediation steps pending approval](docs/images/remediation-steps.png)
+
+End-to-end alert triage flow, from the alert group through root-cause analysis, the agent's triage journey, and remediation review:
+
+![Alert triage flow](docs/images/alert-triage-flow.gif)
+
 > **Quick start:** This README covers starting the full application.
 
 ## Prerequisites
